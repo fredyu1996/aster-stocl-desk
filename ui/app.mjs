@@ -74,6 +74,21 @@ const wall = createChartWall($('#chartwall'), {
     if (state.pins.includes(sym)) return;
     mutate(s => { s.pins = [...s.pins.filter(x => x !== sym), sym]; s.skips = s.skips.filter(x => x !== sym); }).then(refresh);
   },
+  // Fred rejects a pending PMR limit the Reviewer approved (2026-11-28): cancelled on the fresh copy, recorded as FRED_REJECT
+  // so the postmortem replays what it would have done. A filled order is left alone.
+  rejectOrder(sym) {
+    let msg = '';
+    return mutate(s => {
+      const o = s.orders.find(x => x.symbol === sym), now = Date.now();
+      if (!o) { msg = `${sym.replace(/USDT$/, '')} 已經冇掛單（可能啱啱成交咗）。`; return; }
+      s.orders = s.orders.filter(x => x !== o);
+      const d = s.decisions.find(x => x.id === o.id);
+      if (d) Object.assign(d, { status: 'Declined', reason: 'FRED_REJECT', rejectedAt: now, post: undefined });
+      else s.decisions.unshift({ id: o.id, t: now, symbol: sym, status: 'Declined', reason: 'FRED_REJECT', plan: o.plan, netRR: o.netRR, rejectedAt: now });
+      s.events.unshift({ t: now, agent: 'reviewer', title: 'REJECTED', text: `${sym} · 你喺心水牆拒絕咗 PMR ${o.direction === 1 ? 'buy' : 'sell'} limit @ ${o.entry}`, symbol: sym });
+      msg = `已拒絕 ${sym.replace(/USDT$/, '')} 嘅掛單。`;
+    }).then(() => msg || status.note);
+  },
   onClose() { render(); },
 });
 async function flushMarks() {

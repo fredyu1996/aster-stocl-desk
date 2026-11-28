@@ -1,6 +1,10 @@
 // Picks wall: the Screener's shortlist as interactive charts (zoom, pan, timeframes, older history on demand)
-// where Fred marks FVG / OB / MSS / HH HL LH LL / liquidity. Marks save to state.marks. His hand-drawn MSS and FVG / OB
-// marks veto proposals against them (core/reviewer.mjs markCheck); auto marks never count.
+// where Fred marks FVG / OB / MSS / HH HL LH LL / liquidity and his own SL / target. Marks save to state.marks. His hand-drawn
+// MSS and FVG / OB marks veto proposals against them (core/reviewer.mjs markCheck); auto marks never count. His SL / target
+// are record only (Fred, 2026-11-28): drawn, and copied onto a proposal's plan.marks for review, never used for fills.
+// The traders' own drawings (PMR 1H pattern, 15m POI, 5m FVG, SMC zone / sweep / structure level, entries, SL, TP) are the
+// G layer. A pending PMR limit can be rejected from its tile (Fred, 2026-11-28): the order is cancelled, recorded as
+// FRED_REJECT and replayed by the postmortem like any other decline.
 // Chart candles come from Aster klines for display only. The scanner and paper fills keep using completed 1m bars.
 import { chartBars } from '../core/aster.mjs';
 import { latestMss } from '../core/reviewer.mjs';
@@ -10,16 +14,18 @@ import * as zh from './zh.mjs';
 const TFS = ['1m', '5m', '15m', '1h', '4h', '1d'];
 const SPAN = { '1m': 6e4, '5m': 3e5, '15m': 9e5, '1h': 36e5, '4h': 144e5, '1d': 864e5 };
 const TOOLS = [['cursor', '游標', 'V'], ['fvg', 'FVG', 'F'], ['ob', 'OB', 'O'], ['mss', 'MSS', 'M'], ['liq', 'Liquidity', 'L'],
-  ['HH', 'HH', '1'], ['HL', 'HL', '2'], ['LH', 'LH', '3'], ['LL', 'LL', '4'], ['erase', '擦走', 'E']];
+  ['HH', 'HH', '1'], ['HL', 'HL', '2'], ['LH', 'LH', '3'], ['LL', 'LL', '4'], ['sl', '我嘅 SL', 'S'], ['tp', '我嘅 Target', 'T'], ['erase', '擦走', 'E']];
 const HINT = {
   cursor: '拖動平移 · 滾輪縮放 · Shift + 滾輪左右移 · 雙擊重設 · 拖到最左會自動載入更早嘅 K 線',
   fvg: 'FVG：拖一個框，會吸附 K 線開收高低。B 轉 Bull / Bear。入場價落喺你反方向嘅 FVG/OB 入面，Trader 唔會做。',
   ob: 'OB：拖一個框標 order block。同方向撞到 PMR 個 POI 會記低做 confluence。',
   mss: 'MSS：由轉勢位拖一條橫線。你最新嗰條 MSS 決定 Trader 做邊個方向（Bull 只做 long，Bear 只做 short）。', liq: 'Liquidity：撳一下。高過現價係 BSL，低過係 SSL。',
   HH: 'HH：撳一支 K 線，標喺最高位。', HL: 'HL：撳一支 K 線，標喺最低位。', LH: 'LH：撳一支 K 線，標喺最高位。', LL: 'LL：撳一支 K 線，標喺最低位。',
+  sl: '我嘅 SL：撳一支 K 線，喺嗰個價畫你嘅 stop（會吸附開收高低）。每隻股只留最新一條。只做紀錄，唔會改 Trader 嘅 SL。',
+  tp: '我嘅 Target：撳一支 K 線，喺嗰個價畫你嘅 target。每隻股只留最新一條；有 SL 同 target 就會顯示 R。只做紀錄。',
   erase: 'Erase：撳一個你嘅標記刪走佢。Ctrl+Z 復原。',
 };
-const DRAG = new Set(['fvg', 'ob', 'mss']), TAGS = new Set(['HH', 'HL', 'LH', 'LL']);
+const DRAG = new Set(['fvg', 'ob', 'mss']), TAGS = new Set(['HH', 'HL', 'LH', 'LL']), LEVELS = new Set(['sl', 'tp']);
 const AX = 70, BX = 22, MAX_BARS = 4000, MAX_MARKS = 120;
 const UP = C.up, DOWN = C.down, LIQ = '#fbbf24';
 const WHY = { held: '持倉中', pinned: '★ 你 pin 咗', smc: 'SMC setup', setup: 'PMR setup', volume: '成交額' };
@@ -150,9 +156,20 @@ class Chart {
     if (s?.poi) zones.push({ lo: s.poi.lo, hi: s.poi.hi, from: s.poi.knownAt - 9e5, label: `PMR 15m ${s.poi.type}` });
     const live = [...st.positions, ...st.orders].find(x => x.symbol === this.sym) ?? s?.plan;
     if (live) {
-      const from = live.entryAt ?? live.plan?.signalAt ?? live.signalAt;
-      lines.push({ price: live.entry, color: C.entry, label: live.entryAt ? 'Trader 入場' : 'Trader 掛單', from, dash: [] },
-        { price: live.stop, color: C.stop, label: 'SL', from, dash: [] }, { price: live.target, color: C.target, label: 'TP', from, dash: [] });
+      const from = live.entryAt ?? live.plan?.signalAt ?? live.signalAt, fvg = (live.plan ?? live).fvg;
+      if (fvg && Number.isFinite(fvg.lo)) zones.push({ lo: fvg.lo, hi: fvg.hi, from: (fvg.knownAt ?? from) - 15 * 6e4, label: 'PMR 5m FVG', color: 'rgba(96,165,250,.18)' });
+      lines.push({ price: live.entry, color: C.entry, label: live.entryAt ? 'PMR 入場' : 'PMR 掛單', from, dash: [] },
+        { price: live.stop, color: C.stop, label: 'PMR SL', from, dash: [] }, { price: live.target, color: C.target, label: 'PMR TP', from, dash: [] });
+    }
+    // SMC Trader's open position: its entry zone, the swept level, the structure level it broke, entry / SL / TP
+    const sp = st.smc?.acct?.pos?.[this.sym];
+    if (sp) {
+      const from = sp.t, smc = '#f472b6';
+      if (sp.zone && Number.isFinite(sp.zone.lo)) zones.push({ lo: sp.zone.lo, hi: sp.zone.hi, from: from - 36e5, label: `SMC ${sp.tf ?? ''} ${sp.zone.kind ?? sp.zoneKind ?? ''}`, color: 'rgba(244,114,182,.16)' });
+      if (Number.isFinite(sp.sweep)) lines.push({ price: sp.sweep, color: smc, label: 'SMC sweep', from: from - 36e5, dash: [2, 3] });
+      if (Number.isFinite(sp.lvl)) lines.push({ price: sp.lvl, color: smc, label: 'SMC 結構位', from: from - 36e5, dash: [6, 4] });
+      lines.push({ price: sp.entry, color: C.entry, label: 'SMC 入場', from, dash: [] },
+        { price: sp.stop, color: C.stop, label: 'SMC SL', from, dash: [] }, { price: sp.target, color: C.target, label: 'SMC TP', from, dash: [] });
     }
     return { zones, lines };
   }
@@ -163,7 +180,8 @@ class Chart {
     if (!Number.isFinite(hi)) { hi = b[n - 1].h; lo = b[n - 1].l; }
     const span = hi - lo || hi * 0.01;
     // Pull in nearby PMR / trade levels so they stay visible, but not ones far away on a zoomed-in view.
-    for (const l of layer.lines) if (Number.isFinite(l.price) && l.price > lo - span && l.price < hi + span) { hi = Math.max(hi, l.price); lo = Math.min(lo, l.price); }
+    const mine = this.wall.marksOf(this.sym).filter(m => m.type === 'sl' || m.type === 'tp').map(m => ({ price: m.p1 }));   // Fred's own SL / target stay in view too
+    for (const l of [...layer.lines, ...mine]) if (Number.isFinite(l.price) && l.price > lo - span && l.price < hi + span) { hi = Math.max(hi, l.price); lo = Math.min(lo, l.price); }
     const pd = (hi - lo) * 0.08 || hi * 0.01;
     this.hi = hi + pd; this.lo = lo - pd;
     return [s, e];
@@ -200,7 +218,7 @@ class Chart {
     c.save(); c.beginPath(); c.rect(0, 0, cw, ch); c.clip();
     for (const z of layer.zones) {
       const x0 = Math.max(0, this.xc(this.tIdx(z.from))), y0 = this.y(z.hi), y1 = this.y(z.lo);
-      c.fillStyle = C.zone; c.fillRect(x0, y0, cw - x0, y1 - y0);
+      c.fillStyle = z.color ?? C.zone; c.fillRect(x0, y0, cw - x0, y1 - y0);
       c.strokeStyle = C.zoneEdge; c.strokeRect(x0, y0, cw - x0, y1 - y0);
       c.fillStyle = C.zoneEdge; c.textAlign = 'left'; c.fillText(z.label, x0 + 4, y0 - 4);
     }
@@ -216,12 +234,16 @@ class Chart {
       c.fillRect(xx - body / 2, y1, body, Math.max(1, y2 - y1));
     }
     c.globalAlpha = 1;
-    for (const l of layer.lines) {
+    // Labels of nearby lines are nudged apart (sorted by height) so the PMR and SMC levels stay readable.
+    const taken = [];
+    for (const l of [...layer.lines].sort((p, q) => q.price - p.price)) {
       if (!Number.isFinite(l.price)) continue;
       const yy = Math.round(this.y(l.price)) + 0.5, x0 = Math.max(0, this.xc(this.tIdx(l.from ?? b[0].t)));
       c.strokeStyle = l.color; c.lineWidth = 1.4; c.setLineDash(l.dash ?? [6, 4]);
       c.beginPath(); c.moveTo(x0, yy); c.lineTo(cw, yy); c.stroke(); c.setLineDash([]); c.lineWidth = 1;
-      c.fillStyle = l.color; c.textAlign = 'right'; c.fillText(`${l.label} ${fmt(l.price)}`, cw - 6, yy - 4);
+      let ty = yy - 4; while (taken.some(v => Math.abs(v - ty) < 12)) ty += 12;
+      taken.push(ty);
+      c.fillStyle = l.color; c.textAlign = 'right'; c.fillText(`${l.label} ${fmt(l.price)}`, cw - 6, ty);
     }
     for (const m of marks) if (m.type !== 'fvg' && m.type !== 'ob') this.drawMark(m, 1);
     if (this.prev) this.drawMark(this.prev, 0.75);
@@ -268,6 +290,16 @@ class Chart {
       const yy = this.y(m.p1);
       c.strokeStyle = LIQ; c.setLineDash([2, 4]); c.beginPath(); c.moveTo(x1, yy); c.lineTo(cw, yy); c.stroke(); c.setLineDash([]);
       c.fillStyle = LIQ; c.fillText(`$$$ ${m.side === 'SSL' ? 'SSL' : 'BSL'}`, x1 + 4, m.side === 'SSL' ? yy + 14 : yy - 5);
+    } else if (m.type === 'sl' || m.type === 'tp') {
+      const yy = this.y(m.p1), col2 = m.type === 'sl' ? '#ff5d5d' : '#3ee0a0', last = this.last();
+      c.strokeStyle = col2; c.lineWidth = 2; c.beginPath(); c.moveTo(x1, yy); c.lineTo(this.cw, yy); c.stroke(); c.lineWidth = 1.5;
+      c.beginPath(); c.arc(x1, yy, 3.5, 0, 7); c.fillStyle = col2; c.fill();
+      const other = this.wall.marksOf(this.sym).filter(o => o.type === (m.type === 'sl' ? 'tp' : 'sl')).at(-1);
+      const away = Number.isFinite(last) ? ` (${((m.p1 / last - 1) * 100).toFixed(2)}%)` : '';
+      const r = m.type === 'tp' && other && Number.isFinite(last) && Math.abs(last - other.p1) > 0 ? ` · ${(Math.abs(m.p1 - last) / Math.abs(last - other.p1)).toFixed(1)}R 由而家價` : '';
+      const txt = `${m.type === 'sl' ? '我嘅 SL' : '我嘅 Target'} ${fmt(m.p1)}${away}${r}`, tw = c.measureText(txt).width;
+      c.fillStyle = col2; c.textAlign = x1 + 6 + tw > this.cw - 4 ? 'right' : 'left';   // near the right edge: write it to the left of the anchor
+      c.fillText(txt, c.textAlign === 'right' ? x1 - 8 : x1 + 6, m.p1 >= last ? yy - 5 : yy + 14); c.textAlign = 'left';
     } else if (m.type === 'tag') {
       const lb = String(m.label), top = lb[1] === 'H', tc = lb === 'HH' || lb === 'HL' ? UP : DOWN, ty = this.y(m.p1) + (top ? -13 : 13);
       c.font = `700 11px ${FONT}`;
@@ -336,6 +368,7 @@ class Chart {
     if (d.moved) return this.draw();
     const q = this.at(p), n = this.bars.length;
     if (tool === 'liq') this.wall.addMark(this.sym, { type: 'liq', t1: q.t, p1: q.p, side: q.p >= this.last() ? 'BSL' : 'SSL', tf: this.tf });
+    else if (LEVELS.has(tool)) { if (q.i >= 0 && q.i < n) this.wall.addMark(this.sym, { type: tool, t1: q.t, p1: q.p, tf: this.tf }); }
     else if (TAGS.has(tool)) {
       if (q.i < 0 || q.i >= n) return;
       const k = this.bars[q.i];
@@ -349,8 +382,8 @@ class Chart {
       if (m.type === 'fvg' || m.type === 'ob') {
         const T = this.y(Math.max(m.p1, m.p2)), B = this.y(Math.min(m.p1, m.p2));
         if (p.x >= Math.min(x1, x2) - 4 && p.y >= T - 5 && p.y <= B + 5) return m;
-      } else if (m.type === 'mss' || m.type === 'liq') {
-        const yy = this.y(m.p1), R = m.type === 'liq' ? this.cw : Math.max(x1, x2);
+      } else if (m.type === 'mss' || m.type === 'liq' || m.type === 'sl' || m.type === 'tp') {
+        const yy = this.y(m.p1), R = m.type === 'mss' ? Math.max(x1, x2) : this.cw;
         if (Math.abs(p.y - yy) < 8 && p.x >= Math.min(x1, x2) - 6 && p.x <= R + 6) return m;
       } else if (m.type === 'tag') {
         const ty = this.y(m.p1) + (String(m.label)[1] === 'H' ? -13 : 13);
@@ -400,7 +433,7 @@ export function createChartWall(root, api) {
       ${TOOLS.map(([k, l, s]) => `<button data-tool="${k}" aria-pressed="false">${l}<kbd>${s}</kbd></button>`).join('')}
       <span class="sep"></span><button data-dir="bull" class="on" aria-pressed="true">Bull<kbd>B</kbd></button><button data-dir="bear" class="bear" aria-pressed="false">Bear</button>
       <span class="sep"></span><button data-do="auto" title="揀咗嗰個 chart 而家睇到嘅範圍">自動 FVG / swings<kbd>A</kbd></button>
-      <button data-do="layer" aria-pressed="false">PMR + Trader 價位<kbd>G</kbd></button>
+      <button data-do="layer" aria-pressed="false" title="PMR 同 SMC Trader 自己畫嘅：1H 形態、15m POI、5m FVG、SMC zone / sweep / 結構位、入場、SL、TP">Trader 畫嘅嘢<kbd>G</kbd></button>
       <button data-do="in" title="放大">＋</button><button data-do="out" title="縮細">－</button>
       <button data-do="undo">復原<kbd>Ctrl Z</kbd></button><button data-do="clear">清走呢個 chart</button>
     </div>
@@ -428,7 +461,7 @@ export function createChartWall(root, api) {
       active = sym;
       for (const el of grid.querySelectorAll('.cw-tile')) el.classList.toggle('on', el.dataset.sym === sym);
     },
-    addMark(sym, m) { commit(sym, [...marksOf(sym), { ...m, id: uid(), at: Date.now() }]); },
+    addMark(sym, m) { commit(sym, [...marksOf(sym).filter(o => !(LEVELS.has(m.type) && o.type === m.type)), { ...m, id: uid(), at: Date.now() }]); },
     removeMark(sym, id) { commit(sym, marksOf(sym).filter(m => m.id !== id)); },
   };
   function redraw(sym) { if (sym) charts[sym]?.draw(); else for (const c of Object.values(charts)) c.draw(); headers(); }
@@ -452,7 +485,7 @@ export function createChartWall(root, api) {
   function tileHTML(sym) {
     return `<article class="cw-tile" data-sym="${esc(sym)}">
       <div class="cw-th"><b class="cw-sym">${esc(short(sym))}</b><span class="cw-px"></span><span class="cw-chg"></span><span class="cw-stage"></span>
-        <div class="cw-acts"><button data-pin title="Pin：一直留喺牆上">★ Pin</button><button data-skip title="剔走：Trader 唔會做佢">剔走</button><button data-big>放大</button></div></div>
+        <div class="cw-acts"><button data-pin title="Pin：一直留喺牆上">★ Pin</button><button data-reject hidden title="Reviewer 批咗嘅 PMR 掛單：你唔做，就取消佢">✕ 拒絕呢單</button><button data-skip title="剔走：Trader 唔會做佢">剔走</button><button data-big>放大</button></div></div>
       <div class="cw-sub"><span class="cw-trader"></span><div class="cw-tfs">${TFS.map(t => `<button data-tf="${t}">${t}</button>`).join('')}</div></div>
       <div class="cw-fig"><canvas aria-label="${esc(short(sym))} chart"></canvas><div class="cw-hud"></div></div></article>`;
   }
@@ -479,6 +512,7 @@ export function createChartWall(root, api) {
       const status = s?.status ?? p.status;
       const sg = el.querySelector('.cw-stage'); sg.textContent = `${zh.st(status)} · ${WHY[p.why] ?? p.why}`; sg.style.color = statusColor(status);
       const [txt, cls] = traderNote(p.symbol), tr = el.querySelector('.cw-trader'); tr.textContent = txt; tr.className = `cw-trader ${cls}`;
+      el.querySelector('[data-reject]').hidden = !st.orders.some(o => o.symbol === p.symbol);
       const pin = st.pins.includes(p.symbol), skip = st.skips.includes(p.symbol);
       const pb = el.querySelector('[data-pin]'); pb.classList.toggle('on', pin); pb.setAttribute('aria-pressed', pin);
       const sb = el.querySelector('[data-skip]'); sb.classList.toggle('on', skip); sb.setAttribute('aria-pressed', skip);
@@ -503,7 +537,7 @@ export function createChartWall(root, api) {
       <h3>其他掃描中</h3>
       <ul>${others.map(s => `<li>${sym(s.symbol)}<span style="color:${statusColor(s.status)}">${esc(zh.st(s.status))}</span><span class="why"><button data-pinsym="${esc(s.symbol)}">★</button></span></li>`).join('') || '<li class="muted">冇</li>'}</ul>
       <h3>Reviewer 最近決定</h3>
-      <ul>${dec.map(d => `<li>${sym(d.symbol)}<span class="${d.status === 'Approved' ? 'up' : 'warn'}">${esc(zh.dec(d.status))}</span><span class="why">${esc(zh.rsn(d.reason))}</span></li>`).join('') || '<li class="muted">未有 proposal</li>'}</ul>`;
+      <ul>${dec.map(d => `<li>${sym(d.symbol)}<span class="${d.status === 'Approved' ? 'up' : 'warn'}">${esc(zh.dec(d.status))}</span><span class="why">${esc(zh.rsn(d.reason))}${st.orders.some(o => o.id === d.id) ? ` <button data-rejectsym="${esc(d.symbol)}">✕ 拒絕</button>` : ''}</span></li>`).join('') || '<li class="muted">未有 proposal</li>'}</ul>`;
   }
 
   function setTool(t) {
@@ -536,6 +570,12 @@ export function createChartWall(root, api) {
     api.setMarks(active, h.pop()); redraw(active);
   }
 
+  function reject(sym) {
+    const o = api.state().orders.find(x => x.symbol === sym);
+    if (!o) return hint(`${short(sym)} 已經冇掛單（可能啱啱成交或者取消咗）。`);
+    if (!confirm(`拒絕 ${short(sym)} 呢張 PMR ${o.direction === 1 ? 'buy' : 'sell'} limit @ ${fmt(o.entry)}？\n掛單會取消，postmortem 之後會話你知佢原本會點。`)) return;
+    api.rejectOrder(sym).then(msg => hint(msg));
+  }
   root.addEventListener('click', e => {
     const b = e.target.closest('button,[data-go]');
     if (!b) return;
@@ -552,6 +592,8 @@ export function createChartWall(root, api) {
     if (b.dataset.tf && sym) { wall.setActive(sym); tfs[sym] = b.dataset.tf; LS.set('asd_wall_tf', tfs); return charts[sym].setTf(b.dataset.tf); }
     if (b.hasAttribute('data-pin') && sym) return api.togglePick(sym, 'pin');
     if (b.hasAttribute('data-skip') && sym) return api.togglePick(sym, 'skip');
+    if (b.hasAttribute('data-reject') && sym) return reject(sym);
+    if (b.dataset.rejectsym) return reject(b.dataset.rejectsym);
     if (b.hasAttribute('data-big') && sym) {
       const on = !tile.classList.contains('big'); tile.classList.toggle('big', on); b.classList.toggle('on', on); b.textContent = on ? '縮返' : '放大';
       wall.setActive(sym); if (on) tile.scrollIntoView({ block: 'nearest' });

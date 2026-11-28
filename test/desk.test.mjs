@@ -399,3 +399,17 @@ test('PMR presets: fresh and older accounts move to loose-1.5R-hold once; Fred\'
   assert.equal(back.cfg.minNetRR, 2); assert.equal(back.cfg.timeExitMin, 90);
   assert.equal(applyPmrPreset({ pmrPreset: 'v1.4' }, 'nope').pmrPreset, 'v1.4');
 });
+
+test('Fred\'s own SL / target marks are recorded on the plan (latest before the signal), never a veto', () => {
+  const marks = [{ id: 'a', type: 'sl', t1: T0 - 30 * MIN, p1: 98.5, at: 1 }, { id: 'b', type: 'sl', t1: T0 - 20 * MIN, p1: 98.8, at: 2 },
+    { id: 'c', type: 'tp', t1: T0 - 20 * MIN, p1: 103, at: 3 }, { id: 'd', type: 'tp', t1: T0 + 5 * MIN, p1: 110, at: 4 }];
+  const mk = markCheck(plan(), marks);
+  assert.equal(mk.veto, null);
+  assert.equal(mk.summary.sl, 98.8);
+  assert.equal(mk.summary.tp, 103);   // the target drawn after the signal does not count
+});
+
+test('a proposal Fred rejects on the picks wall is its own postmortem filter', () => {
+  const decisions = [{ id: 'x', t: T0, status: 'Declined', reason: 'FRED_REJECT', plan: plan(), post: { done: true, filled: true, r: 1.5, outcome: 'MISSED_OPPORTUNITY' } }];
+  assert.equal(filterReport(decisions)[0].filter, 'Fred rejected');
+});

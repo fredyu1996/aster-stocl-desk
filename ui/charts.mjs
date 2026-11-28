@@ -16,6 +16,7 @@ export function marksOverlay(list = []) {
       color: m.dir === 'bear' ? 'rgba(248,113,113,.18)' : 'rgba(52,211,153,.18)', edge: col, label: m.type.toUpperCase() });
     else if (m.type === 'mss') lines.push({ price: m.p1, color: col, label: 'MSS', from: m.t1 });
     else if (m.type === 'liq') lines.push({ price: m.p1, color: '#fbbf24', label: m.side === 'SSL' ? 'SSL' : 'BSL', from: m.t1, dash: [2, 4] });
+    else if (m.type === 'sl' || m.type === 'tp') lines.push({ price: m.p1, color: m.type === 'sl' ? '#ff5d5d' : '#3ee0a0', label: m.type === 'sl' ? '我嘅 SL' : '我嘅 TP', from: m.t1 });
     else if (m.type === 'tag') marks.push({ t: m.t1, price: m.p1, color: m.label === 'HH' || m.label === 'HL' ? C.up : C.down, label: m.label, above: String(m.label)[1] === 'H' });
   }
   return { zones, lines, marks };

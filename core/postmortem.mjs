@@ -57,7 +57,7 @@ export function filterOf(reason = '') {
   if (r.startsWith('RULE')) return 'Approved rule';
   if (r.startsWith('NET_RR')) return 'Net R:R < min';
   if (r.startsWith('SPREAD')) return 'Spread';
-  return { NOT_IN_PICKS: 'Not in picks', MAX_OPEN_POSITIONS: 'Max open', ALREADY_IN_SYMBOL: 'Already in symbol', SIZE_BELOW_EXCHANGE_MINIMUM: 'Size minimum', TRADING_OFF: 'Trading off' }[r] ?? r;
+  return { FRED_REJECT: 'Fred rejected', NOT_IN_PICKS: 'Not in picks', MAX_OPEN_POSITIONS: 'Max open', ALREADY_IN_SYMBOL: 'Already in symbol', SIZE_BELOW_EXCHANGE_MINIMUM: 'Size minimum', TRADING_OFF: 'Trading off' }[r] ?? r;
 }
 
 // Called at the end of each cycle: resolve counterfactuals for declined proposals whose window has finished.

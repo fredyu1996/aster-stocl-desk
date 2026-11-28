@@ -55,7 +55,9 @@ export function markCheck(plan, marks) {
   const mss = latestMss(mine);
   const ranges = [plan.poi, plan.fvg].filter(r => r && Number.isFinite(r.lo) && Number.isFinite(r.hi));
   const withIds = zones.filter(m => m.dir === side && ranges.some(r => zone(m).lo <= r.hi && zone(m).hi >= r.lo)).map(m => m.id);
-  const summary = { confluence: withIds.length > 0, with: withIds, mss: mss?.dir ?? null, count: mine.length };
+  // Fred's own SL / target (latest of each before the signal): recorded for review, never used for the trade.
+  const level = type => mine.filter(m => m.type === type && Number.isFinite(m.p1)).sort((a, b) => (a.at ?? a.t1) - (b.at ?? b.t1)).at(-1)?.p1 ?? null;
+  const summary = { confluence: withIds.length > 0, with: withIds, mss: mss?.dir ?? null, count: mine.length, sl: level('sl'), tp: level('tp') };
   if (mss && mss.dir !== side) return { veto: `MARK · your ${mss.dir} MSS ${mss.tf ?? ''} @ ${px(mss.p1)} is against this ${side === 'bull' ? 'long' : 'short'}`, against: mss.id, summary };
   const inside = zones.find(m => m.dir !== side && zone(m).lo <= plan.entry && plan.entry <= zone(m).hi);
   if (inside) return { veto: `MARK · entry ${px(plan.entry)} is inside your ${inside.dir} ${inside.type.toUpperCase()} ${inside.tf ?? ''} ${px(zone(inside).lo)}–${px(zone(inside).hi)}`, against: inside.id, summary };
