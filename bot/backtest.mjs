@@ -9,7 +9,10 @@
 // Env: BT_DAYS (default 180; 'max' = from each symbol's listing), BT_TOP (default 10), BT_OUT (default report/stock-backtest.json),
 // BT_SYMBOLS (comma list, optional), BT_SOURCE ('trade' = traded 1m klines, default; 'mark' = mark-price 1m klines),
 // BT_VARIANTS ('0' skips the PMR variants table, for long runs), BT_CACHE (dir for fetched bars, optional), BT_SMC ('0' skips SMC),
-// BT_SMC_SOURCE (bars for the SMC Trader, default = BT_SOURCE), SEC_USER_AGENT (earnings dates for the learning sample).
+// BT_SMC_SOURCE (bars for the SMC Trader, default = BT_SOURCE), SEC_USER_AGENT (earnings dates for the learning sample),
+// BT_COLLECT ('0' = the Reviewer's gates as before; default = the live data-collection mode, DEFAULT_CFG.collect: PMR takes
+// proposals under the net R:R floor while net reward > 0, each row tagged `gate`; SMC runs without the crypto Reviewer's rules).
+// The variants table always keeps each variant's own net R:R floor.
 // Data (checked 2026-11-26): Aster stock perps trade thinly, so 36–97 % of traded 1m candles are flat (no trades) even in US
 // hours, while mark-price candles move every minute and go back to each listing (NVDA / TSLA / AAPL / AMZN / META / MSFT from
 // 2025-07). Mark candles have no volume and fills in a thin book can be worse than the mark, so 'mark' is a price-path study.
@@ -26,6 +29,7 @@ import { timeMachine } from '../core/timemachine.mjs';
 import { framesFrom1m, M5, makeCore, runStep, smcSource, smcTrade, SMC_ADJ, SMC_CFG, SMC_SOURCE } from '../core/smc.mjs';
 
 const API = 'https://fapi.asterdex.com', DAY = 864e5, WARM = 5 * DAY;
+const COLLECT = process.env.BT_COLLECT === '0' ? { pmr: false, smc: false } : { ...DEFAULT_CFG.collect };
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -91,7 +95,7 @@ export function report(rows, split) {
 // ---------- PMR ----------
 // sample: also return each filled trade as a learning row for the live Reviewer (core/learn.mjs), with its Time Machine
 // odds from the 60 days of bars before the signal and its earnings tag when SEC filings were loaded (`filings`).
-export function pmrRun(data, { cfg = DEFAULT_CFG, from, specs, params = cfg.pmr, funnel = null, sample = false, filings = {} }) {
+export function pmrRun(data, { cfg = DEFAULT_CFG, from, specs, params = cfg.pmr, funnel = null, sample = false, filings = {}, collect = false }) {
   const plans = [];
   for (const [s, bars] of Object.entries(data)) {
     const sc = new Scanner(s, bars, { tickSize: specs[s]?.tickSize, params });
@@ -105,8 +109,9 @@ export function pmrRun(data, { cfg = DEFAULT_CFG, from, specs, params = cfg.pmr,
   for (const p of plans) {
     settle(p.signalAt);
     const d = preTrade(p, { cfg, equity, openNotional: open.reduce((a, o) => a + o.notional, 0), openCount: open.length,
-      holding: open.some(o => o.symbol === p.symbol), spec: specs[p.symbol], book: null, funding: null, active: [] });
+      holding: open.some(o => o.symbol === p.symbol), spec: specs[p.symbol], book: null, funding: null, active: [] }, { bypass: collect ? ['netrr'] : [] });
     if (!d.ok) { const k = String(d.reason).split(' ')[0]; declined[k] = (declined[k] ?? 0) + 1; continue; }
+    p.gate = d.waived?.length ? d.waived.join(' + ') : 'pass';
     const sim = simulatePlan(p, data[p.symbol], cfg, { activeAfter: Math.floor(p.signalAt / MIN) * MIN, endedAt: p.endedAt ?? Infinity });
     if (!sim.done) { open.push({ symbol: p.symbol, until: Infinity, pnl: 0, notional: d.size.notional }); continue; }
     if (!sim.filled) { open.push({ symbol: p.symbol, until: Math.min(p.expiresAt, p.endedAt ?? Infinity), pnl: 0, notional: d.size.notional }); declined[sim.reason] = (declined[sim.reason] ?? 0) + 1; continue; }
@@ -119,7 +124,8 @@ export function pmrRun(data, { cfg = DEFAULT_CFG, from, specs, params = cfg.pmr,
       learnRows.push({ s: p.symbol, t: p.signalAt, R: r3(sim.r), f: features({ ...p, tm, news }) });
     }
     rows.push({ s: p.symbol, side: p.direction === 1 ? 'L' : 'S', t0: sim.entryAt, t1: sim.exitAt, R: r3(sim.r), pnl: r3(pnl), why: sim.reason,
-      entry: sim.entry, exit: sim.exit, stop: p.stop, target: p.target, pattern: p.pattern?.type, poi: p.poi?.type, grade: p.grade, maxR: r3(sim.mfe) });
+      entry: sim.entry, exit: sim.exit, stop: p.stop, target: p.target, pattern: p.pattern?.type, poi: p.poi?.type, grade: p.grade, maxR: r3(sim.mfe),
+      gate: p.gate === 'pass' ? 'pass' : 'netrr', netRR: r3(d.size.netRR) });
   }
   settle(Infinity);
   return { rows, proposals: plans.length, declined, open: open.filter(o => o.until === Infinity).length, equity: r3(equity), sample: sample ? learnRows : null };
@@ -157,9 +163,9 @@ export function pmrVariants(data, { from, specs, split }) {
 }
 
 // ---------- SMC ----------
-export async function smcRun(data, { from, to, exInfo, src }) {
+export async function smcRun(data, { from, to, exInfo, src, adj = SMC_ADJ }) {
   const { h } = await makeCore(src ?? await smcSource(), exInfo);
-  h.prep(SMC_CFG, SMC_ADJ, null);
+  h.prep(SMC_CFG, adj, null);
   const D = Object.fromEntries(Object.entries(data).map(([s, b]) => [s, framesFrom1m(b)])), coins = Object.keys(D), rows = [], skips = {};
   for (let T = Math.floor(from / M5) * M5 + M5; T <= to; T += M5) {
     const r = runStep(h, D, T, { coins });
@@ -196,7 +202,7 @@ export async function run({ days = 180, top = 10, symbols, now = Date.now(), sou
   // Earnings dates from SEC 8-K filings (item 2.02) when SEC_USER_AGENT is set (a repository variable in the workflow).
   const filings = {};
   if (process.env.SEC_USER_AGENT) for (const s of Object.keys(data)) { const n = await loadNews(s, { userAgent: process.env.SEC_USER_AGENT }).catch(() => null); if (n?.filings) filings[s] = n.filings; }
-  const pmr = pmrRun(data, { from: W0, specs, sample: true, filings });
+  const pmr = pmrRun(data, { from: W0, specs, sample: true, filings, collect: COLLECT.pmr });
   log(`PMR: ${pmr.proposals} proposals, ${pmr.rows.length} trades (${((Date.now() - T0) / 1e3).toFixed(0)} s)`);
   const variants = withVariants ? pmrVariants(data, { from: W0, specs, split }) : null;
   // The SMC Trader can run on another bar source than the PMR Trader (live default: PMR mark, SMC traded klines).
@@ -206,11 +212,12 @@ export async function run({ days = 180, top = 10, symbols, now = Date.now(), sou
     for (const s of Object.keys(data)) { const b = await cachedBars(s, W0 - WARM, END, smcSource); if (b.length >= 1000) smcData[s] = b; }
     log(`SMC bars (${smcSource}) loaded`);
   }
-  const smc = process.env.BT_SMC === '0' ? { rows: [], open: 0, equity: null, skips: {} } : await smcRun(smcData, { from: W0, to: END, exInfo });
+  const smc = process.env.BT_SMC === '0' ? { rows: [], open: 0, equity: null, skips: {} } : await smcRun(smcData, { from: W0, to: END, exInfo, adj: COLLECT.smc ? {} : SMC_ADJ });
   log(`SMC: ${smc.rows.length} trades (${((Date.now() - T0) / 1e3).toFixed(0)} s)`);
   return { v: 1, t: Date.now(), from: W0, to: END, days: Math.round((END - W0) / DAY), source, smcSource, split, symbols: Object.keys(data), coverage, runS: Math.round((Date.now() - T0) / 1e3),
-    pmr: { ...report(pmr.rows, split), sample: { preset: DEFAULT_CFG.pmrPreset, source, sec: Object.keys(filings).length, rows: pmr.sample }, variants, proposals: pmr.proposals, declined: pmr.declined, open: pmr.open, equity: pmr.equity, cfg: { preset: DEFAULT_CFG.pmrPreset, riskPct: DEFAULT_CFG.riskPct, maxOpen: DEFAULT_CFG.maxOpen, minNetRR: DEFAULT_CFG.minNetRR, timeExitMin: DEFAULT_CFG.timeExitMin } },
-    smc: { ...report(smc.rows, split), open: smc.open, equity: smc.equity, skips: smc.skips, source: SMC_SOURCE, adj: SMC_ADJ },
+    collect: COLLECT,
+    pmr: { ...report(pmr.rows, split), byGate: Object.fromEntries(['pass', 'netrr'].map(g => { const x = report(pmr.rows.filter(r => r.gate === g), split); return [g, { all: x.all, halves: x.halves }]; })), sample: { preset: DEFAULT_CFG.pmrPreset, source, sec: Object.keys(filings).length, rows: pmr.sample }, variants, proposals: pmr.proposals, declined: pmr.declined, open: pmr.open, equity: pmr.equity, cfg: { preset: DEFAULT_CFG.pmrPreset, riskPct: DEFAULT_CFG.riskPct, maxOpen: DEFAULT_CFG.maxOpen, minNetRR: DEFAULT_CFG.minNetRR, timeExitMin: DEFAULT_CFG.timeExitMin } },
+    smc: { ...report(smc.rows, split), open: smc.open, equity: smc.equity, skips: smc.skips, source: SMC_SOURCE, adj: COLLECT.smc ? {} : SMC_ADJ },
     notes: ['Report only: never changes live rules or accounts.', 'Every symbol counts as a pick; Fred\'s marks, spread and funding are not modelled.',
       'Symbols are today\'s top stock perps by 24h volume, so delisted ones are missing. Symbols listed less than the window only count from their first bar.',
       'R: PMR = net P&L / planned risk (fees and slippage in the risk); SMC = realized P&L / risk at entry, as on the crypto desk.',

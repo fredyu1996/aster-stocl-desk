@@ -5,7 +5,7 @@ import { postmortem } from './postmortem.mjs';
 import { autoLearn, learnSummary, learningRows } from './learn.mjs';
 import { newsTag } from './news.mjs';
 import { timeMachine } from './timemachine.mjs';
-import { grade, learn, markCheck, preTrade, ruleKey, timeExitMs } from './reviewer.mjs';
+import { grade, learn, markCheck, preTrade, ruleKey, sizeFor, timeExitMs } from './reviewer.mjs';
 
 export const START = 1000;
 export const DEFAULT_CFG = {
@@ -15,6 +15,11 @@ export const DEFAULT_CFG = {
   // Bar sources (Fred, 2026-11-26: 改用 mark price). The SMC Trader stays on traded klines by default: on 499 days of mark
   // klines it took 0 trades (2026-11-26 backtest); Settings switches either.
   pmrSource: 'mark', smcSource: 'trade',
+  // Data-collection mode (Fred, 2026-11-29: 「traders 既思路唔洗比 reviewer 限制住先，因為我地而家係要收集多啲 trade」):
+  // pmr = take proposals the Reviewer would decline for net R:R (net reward still > 0), approved / learned rules or not being a
+  // pick; smc = run the SMC Trader without the crypto Reviewer's rules (SMC_ADJ, the raw settings). Risk sizing, one position
+  // per symbol, max open, spread, exchange size and Fred's own mark veto still apply. Settings → 收集數據模式.
+  collect: { pmr: true, smc: true },
   picks: 6, picksOnly: true, smcScope: 'watch', pmrPreset: PMR_PRESET_DEFAULT, presetRev: PMR_PRESET_REV, pmr: { ...PMR_PRESETS[PMR_PRESET_DEFAULT].pmr },
 };
 // Switch the PMR Trader to a preset: its Scanner params and its net R:R floor move together.
@@ -43,7 +48,7 @@ const smcZones = s => (s.smc?.scan?.cands ?? []).map(c => `${c.b}USDT`);
 export const pickInput = s => ({ board: s.board, pins: s.pins, skips: s.skips, held: heldSymbols(s), smc: smcZones(s), n: s.cfg.picks });
 
 export function freshState() {
-  return { v: 1, cfg: { ...DEFAULT_CFG }, acct: { start: START, balance: START, equity: START, peak: START, maxDD: 0 },
+  return { v: 1, cfg: { ...DEFAULT_CFG, collect: { ...DEFAULT_CFG.collect } }, acct: { start: START, balance: START, equity: START, peak: START, maxDD: 0 },
     seen: {}, orders: [], positions: [], trades: [], decisions: [], events: [], intel: [], reviews: {},
     rules: { active: [], decided: {}, proposals: [], log: [] }, learn: null, scan: [], board: [], cloud: null, lastCycle: null,
     picks: [], pins: [], skips: [], marks: {}, market: null };
@@ -53,6 +58,7 @@ export function normalize(state) {
   const base = freshState();
   const s = Object.assign(base, state ?? {});
   s.cfg = Object.assign({ ...DEFAULT_CFG }, state?.cfg ?? {});
+  s.cfg.collect = { ...DEFAULT_CFG.collect, ...(state?.cfg?.collect ?? {}) };
   // Accounts saved before presets existed ran v1.4 (pmr {}); Fred switched them to the default preset on 2026-11-26.
   // Fred moved live paper to a new default (rev 1 = loose-2.5R, 2026-11-26; rev 2 = loose-1.5R-hold, 2026-11-26): an account
   // saved under an older rev takes the new default once; his own choice after that stands.
@@ -192,20 +198,24 @@ export function cycle(input, market, { now = market.t, by = 'cloud', makeScanner
     plan.news = market.news?.[plan.symbol] ? newsTag(market.news[plan.symbol], plan.signalAt) : null;
     const ex = state.market?.exposure;
     plan.market = ex ? { rec: ex.recommendation, ceiling: ex.ceiling, breadth: state.market.breadth?.zone ?? null, uptrend: state.market.uptrend?.zone ?? null, at: state.market.at } : null;
-    const decision = !cfg.on ? { ok: false, reason: 'TRADING_OFF' } : cfg.picksOnly && !picked.has(plan.symbol) ? { ok: false, reason: 'NOT_IN_PICKS' }
+    const collect = !!cfg.collect?.pmr, outside = cfg.picksOnly && !picked.has(plan.symbol);
+    const decision = !cfg.on ? { ok: false, reason: 'TRADING_OFF' } : outside && !collect ? { ok: false, reason: 'NOT_IN_PICKS' }
       : mk.veto ? { ok: false, reason: mk.veto } : preTrade(plan, {
       cfg, equity: equityOf(state), openNotional, openCount: state.positions.length + state.orders.length,
       holding: [...state.positions, ...state.orders].some(x => x.symbol === plan.symbol),
       spec: universe.specs[plan.symbol], book: book[plan.symbol], funding: funding[plan.symbol], active: state.rules.active,
-    });
+    }, { bypass: collect ? ['rules', 'netrr'] : [] });
+    if (decision.ok && outside) { decision.waived = ['NOT_IN_PICKS', ...(decision.waived ?? [])]; decision.reason = 'COLLECT'; }
+    // What the Reviewer would have said: 'pass', or the gates waived in collection mode (a learning feature, core/learn.mjs).
+    if (decision.ok) plan.gate = decision.waived?.length ? decision.waived.join(' + ') : 'pass';
     state.decisions.unshift({ id: plan.id, t: now, symbol: plan.symbol, status: decision.ok ? 'Approved' : 'Declined', reason: decision.reason, plan,
-      netRR: decision.size?.netRR ?? decision.netRR ?? null });
+      netRR: decision.size?.netRR ?? decision.netRR ?? null, ...(decision.waived?.length ? { waived: decision.waived } : {}) });
     if (!decision.ok) {
       event(state, now, 'reviewer', 'DECLINED', `${plan.symbol} · ${decision.reason}`, plan.symbol);
       continue;
     }
     const { qty, riskUSDT, netRR } = decision.size;
-    event(state, now, 'reviewer', 'APPROVED', `${plan.symbol} qty ${qty} · risk $${riskUSDT.toFixed(2)} · net R:R ${netRR.toFixed(2)}`, plan.symbol);
+    event(state, now, 'reviewer', decision.waived?.length ? 'COLLECT' : 'APPROVED', `${plan.symbol} qty ${qty} · risk $${riskUSDT.toFixed(2)} · net R:R ${netRR.toFixed(2)}${decision.waived?.length ? ` · waived: ${decision.waived.join(' + ')}` : ''}`, plan.symbol);
     const order = { id: plan.id, symbol: plan.symbol, direction: plan.direction, entry: plan.entry, stop: plan.stop, target: plan.target,
       qty, riskUSDT: fix(riskUSDT), netRR: fix(netRR), plan, by, activeAfter: lastClosed, checkedTo: lastClosed };
     state.orders.push(order);
@@ -241,6 +251,33 @@ export function cycle(input, market, { now = market.t, by = 'cloud', makeScanner
   state.decisions = state.decisions.slice(0, 200);
   state.lastCycle = { t: now, by, watch: universe.watch.length };
   return state;
+}
+
+// Fred overrides a Reviewer decline from the Picks wall (2026-11-29: 「拒絕 reviewer 拒絕既單」): the declined proposal is sized at
+// today's equity and its limit placed; it fills only on bars that open after the click (invariant 2) and is cancelled like any other
+// limit if the scanner cancels the setup. Judgement gates (net R:R, rules, picks, his marks, spread) are his to overrule; the
+// account limits are not: trading off, one position per symbol, max open, the leverage room and the exchange minimum still apply.
+const NO_OVERRIDE = new Set(['TRADING_OFF', 'ALREADY_IN_SYMBOL', 'MAX_OPEN_POSITIONS', 'SIZE_BELOW_EXCHANGE_MINIMUM']);
+export function overridable(d, now = Date.now()) {
+  return !!(d && d.status === 'Declined' && d.plan && !NO_OVERRIDE.has(d.reason) && d.plan.expiresAt > now && !(d.plan.endedAt <= now));
+}
+export function forceDecision(state, id, { now = Date.now(), by = 'browser', spec = null } = {}) {
+  const d = state.decisions.find(x => x.id === id);
+  if (!d || d.status !== 'Declined' || !d.plan) return { ok: false, why: 'NOT_DECLINED' };
+  if (!state.cfg.on) return { ok: false, why: 'TRADING_OFF' };
+  if (!overridable(d, now)) return { ok: false, why: d.plan.expiresAt > now ? d.reason : 'ENTRY_WINDOW_PASSED' };
+  if ([...state.positions, ...state.orders].some(x => x.symbol === d.symbol)) return { ok: false, why: 'ALREADY_IN_SYMBOL' };
+  if (state.positions.length + state.orders.length >= state.cfg.maxOpen) return { ok: false, why: 'MAX_OPEN_POSITIONS' };
+  const openNotional = state.positions.reduce((s, p) => s + p.entry * p.qty, 0) + state.orders.reduce((s, o) => s + o.entry * o.qty, 0);
+  const size = sizeFor(d.plan, { cfg: state.cfg, equity: equityOf(state), openNotional, spec });
+  if (!size) return { ok: false, why: 'SIZE_BELOW_EXCHANGE_MINIMUM' };
+  const plan = d.plan, lastClosed = Math.floor(now / MIN) * MIN;
+  plan.gate = d.reason;
+  state.orders.push({ id: plan.id, symbol: plan.symbol, direction: plan.direction, entry: plan.entry, stop: plan.stop, target: plan.target,
+    qty: size.qty, riskUSDT: fix(size.riskUSDT), netRR: fix(size.netRR), plan, by, forced: true, activeAfter: lastClosed, checkedTo: lastClosed });
+  Object.assign(d, { status: 'Approved', reason: 'FRED_OVERRIDE', overrode: d.reason, overrodeAt: now, netRR: size.netRR, post: undefined });
+  event(state, now, 'reviewer', 'OVERRIDDEN', `${plan.symbol} · ${d.overrode} · qty ${size.qty} · risk $${size.riskUSDT.toFixed(2)} · net R:R ${size.netRR.toFixed(2)}`, plan.symbol);
+  return { ok: true, size };
 }
 
 // Strip chart payloads before saving to the shared data repo.

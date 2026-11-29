@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { autoLearn } from '../core/learn.mjs';
-import { DEFAULT_CFG, applyPmrPreset, choosePicks, cycle, freshState, normalize, persistable } from '../core/desk.mjs';
+import { DEFAULT_CFG, applyPmrPreset, choosePicks, cycle, forceDecision, freshState, normalize, overridable, persistable } from '../core/desk.mjs';
 import { PMR_PRESETS } from '../core/pmr.mjs';
 import { MIN, Scanner } from '../core/pmr.mjs';
 import { economics, features, latestMss, learn, markCheck, preTrade } from '../core/reviewer.mjs';
@@ -222,19 +222,66 @@ test('picks: held, then pins, then furthest PMR stage, then 24h volume; skips ar
   assert.deepEqual(choosePicks(scan, { board, n: 3, pins: ['EEE'], smc: ['AAA'] }).map(p => [p.symbol, p.why]), [['EEE', 'pinned'], ['AAA', 'smc'], ['CCC', 'setup']]);
 });
 
+const noCollect = () => { const s = freshState(); s.cfg.collect = { pmr: false, smc: false }; return s; };
 test('the Trader only takes proposals on picks unless picksOnly is off', () => {
   const series = bars([[100.4, 100.6, 100.5], [100.3, 100.6, 100.5]]);
-  const skipped = { ...freshState(), skips: ['NVDAUSDT'] };
+  const skipped = { ...noCollect(), skips: ['NVDAUSDT'] };
   const s = run(skipped, series, T0 + 2 * MIN + 1);
   assert.equal(s.decisions[0].status, 'Declined');
   assert.equal(s.decisions[0].reason, 'NOT_IN_PICKS');
   assert.equal(s.orders.length, 0);
   assert.deepEqual(s.picks, []);
-  const open = run({ ...skipped, cfg: { ...freshState().cfg, picksOnly: false } }, series, T0 + 2 * MIN + 1);
+  const open = run({ ...skipped, cfg: { ...noCollect().cfg, picksOnly: false } }, series, T0 + 2 * MIN + 1);
   assert.equal(open.decisions[0].status, 'Approved');
   const picked = run(freshState(), series, T0 + 2 * MIN + 1);
   assert.deepEqual(picked.picks.map(p => [p.symbol, p.why]), [['NVDAUSDT', 'setup']]);
   assert.equal(picked.decisions[0].status, 'Approved');
+});
+
+test('collection mode takes what the Reviewer would decline (picks, rules, net R:R > 0) and records the waived gate', () => {
+  const series = bars([[100.4, 100.6, 100.5], [100.3, 100.6, 100.5]]);
+  const s = run({ ...freshState(), skips: ['NVDAUSDT'] }, series, T0 + 2 * MIN + 1);
+  assert.equal(s.decisions[0].status, 'Approved');
+  assert.equal(s.decisions[0].reason, 'COLLECT');
+  assert.deepEqual(s.decisions[0].waived, ['NOT_IN_PICKS']);
+  assert.equal(s.orders[0].plan.gate, 'NOT_IN_PICKS');
+  assert.equal(features(s.orders[0].plan).gate, 'picks');
+  assert.equal(s.events.find(e => e.title === 'COLLECT')?.symbol, 'NVDAUSDT');
+  const ok = run(freshState(), series, T0 + 2 * MIN + 1);
+  assert.equal(ok.decisions[0].reason, 'APPROVED');
+  assert.equal(features(ok.orders[0].plan).gate, 'pass');
+  // gates in preTrade: rules and net R:R are waived, a net R:R at or below 0 and the hard limits are not
+  const cfg = v14().cfg, ctx = { cfg, equity: 1000, openNotional: 0, openCount: 0, holding: false, spec, book: null, funding: null, active: [{ rule: 'avoidPattern', value: 'FLAG' }] };
+  const by = { bypass: ['rules', 'netrr'] };
+  const r = preTrade(plan({ target: 101.5 }), ctx, by);
+  assert.equal(r.ok, true); assert.equal(r.reason, 'COLLECT'); assert.equal(r.waived.length, 2);
+  assert.match(preTrade(plan({ target: 100.1 }), { ...ctx, active: [] }, by).reason, /NET_RR/);
+  assert.equal(preTrade(plan(), { ...ctx, holding: true }, by).reason, 'ALREADY_IN_SYMBOL');
+  assert.match(preTrade(plan(), { ...ctx, book: { bid: 99, ask: 101 } }, by).reason, /SPREAD/);
+  assert.deepEqual(normalize({ cfg: {} }).cfg.collect, { pmr: true, smc: true });
+  assert.deepEqual(normalize({ cfg: { collect: { smc: false } } }).cfg.collect, { pmr: true, smc: false });
+});
+
+test('Fred can override a Reviewer decline while the entry window is open; account limits still hold', () => {
+  const series = bars([[100.4, 100.6, 100.5], [100.3, 100.6, 100.5]]);
+  const s = run({ ...noCollect(), skips: ['NVDAUSDT'] }, series, T0 + 2 * MIN + 1);
+  const id = s.decisions[0].id, now = T0 + 3 * MIN + 5;
+  assert.equal(s.decisions[0].reason, 'NOT_IN_PICKS');
+  assert.equal(forceDecision(structuredClone(s), id, { now: T0 + 61 * MIN }).why, 'ENTRY_WINDOW_PASSED');
+  assert.equal(forceDecision({ ...structuredClone(s), cfg: { ...s.cfg, on: false } }, id, { now }).why, 'TRADING_OFF');
+  const f = structuredClone(s), r = forceDecision(f, id, { now, spec });
+  assert.equal(r.ok, true);
+  assert.equal(f.orders.length, 1);
+  assert.equal(f.orders[0].forced, true);
+  assert.equal(f.orders[0].activeAfter, T0 + 3 * MIN);
+  assert.equal(f.orders[0].plan.gate, 'NOT_IN_PICKS');
+  assert.deepEqual([f.decisions[0].status, f.decisions[0].reason, f.decisions[0].overrode], ['Approved', 'FRED_OVERRIDE', 'NOT_IN_PICKS']);
+  assert.equal(f.events[0].title, 'OVERRIDDEN');
+  assert.equal(forceDecision(f, id, { now }).why, 'NOT_DECLINED');
+  const full = structuredClone(s); full.positions = [{ symbol: 'AAPLUSDT', entry: 1, qty: 1, direction: 1 }, { symbol: 'X', entry: 1, qty: 1, direction: 1 }, { symbol: 'Y', entry: 1, qty: 1, direction: 1 }];
+  full.cfg.maxOpen = 3;
+  assert.equal(forceDecision(full, id, { now }).why, 'MAX_OPEN_POSITIONS');
+  assert.equal(overridable({ ...s.decisions[0], reason: 'ALREADY_IN_SYMBOL' }, now), false);
 });
 
 test("Fred's marks, pins and skips survive a cycle and the save, and bad values normalize", () => {
@@ -398,4 +445,18 @@ test('PMR presets: fresh and older accounts move to loose-1.5R-hold once; Fred\'
   assert.equal(back.cfg.pmrPreset, 'v1.4'); assert.deepEqual(back.cfg.pmr, {});
   assert.equal(back.cfg.minNetRR, 2); assert.equal(back.cfg.timeExitMin, 90);
   assert.equal(applyPmrPreset({ pmrPreset: 'v1.4' }, 'nope').pmrPreset, 'v1.4');
+});
+
+test('Fred\'s own SL / target marks are recorded on the plan (latest before the signal), never a veto', () => {
+  const marks = [{ id: 'a', type: 'sl', t1: T0 - 30 * MIN, p1: 98.5, at: 1 }, { id: 'b', type: 'sl', t1: T0 - 20 * MIN, p1: 98.8, at: 2 },
+    { id: 'c', type: 'tp', t1: T0 - 20 * MIN, p1: 103, at: 3 }, { id: 'd', type: 'tp', t1: T0 + 5 * MIN, p1: 110, at: 4 }];
+  const mk = markCheck(plan(), marks);
+  assert.equal(mk.veto, null);
+  assert.equal(mk.summary.sl, 98.8);
+  assert.equal(mk.summary.tp, 103);   // the target drawn after the signal does not count
+});
+
+test('a proposal Fred rejects on the picks wall is its own postmortem filter', () => {
+  const decisions = [{ id: 'x', t: T0, status: 'Declined', reason: 'FRED_REJECT', plan: plan(), post: { done: true, filled: true, r: 1.5, outcome: 'MISSED_OPPORTUNITY' } }];
+  assert.equal(filterReport(decisions)[0].filter, 'Fred rejected');
 });

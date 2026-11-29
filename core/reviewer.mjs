@@ -31,12 +31,14 @@ export function features(plan) {
   return { pattern: plan.pattern.type, side: plan.direction === 1 ? 'long' : 'short', poi: plan.poi.type,
     grade: plan.grade, session: usSession(plan.signalAt) ? 'us' : 'off', sweep: plan.sweep ? 'sweep' : 'nosweep',
     marks: plan.marks?.confluence ? 'confluence' : 'none', hour: hourBucket(plan.signalAt), symbol: String(plan.symbol ?? '').replace(/USDT$/, ''),
-    tm: plan.tm?.tag ?? 'unknown', news: plan.news?.tag ?? 'unknown', earn: plan.news?.earn ?? 'unknown' };
+    tm: plan.tm?.tag ?? 'unknown', news: plan.news?.tag ?? 'unknown', earn: plan.news?.earn ?? 'unknown', gate: gateOf(plan.gate) };
 }
+// What the Reviewer would have said (plan.gate, set when a trade was taken in data-collection mode or forced by Fred).
+const gateOf = g => g == null ? 'unknown' : g === 'pass' ? 'pass' : /^NET_RR/.test(g) ? 'netrr' : /^RULE/.test(g) ? 'rule' : /NOT_IN_PICKS/.test(g) ? 'picks' : /^MARK/.test(g) ? 'mark' : 'other';
 // Chinese names for learned features (rule labels and the Reviewer panel).
-export const FEATURE_ZH = { pattern: '1H 形態', side: '方向', poi: '15m POI', grade: 'Setup 級別', session: '時段', hour: '紐約時段', symbol: '股票',
+export const FEATURE_ZH = { gate: 'Reviewer 會點判', pattern: '1H 形態', side: '方向', poi: '15m POI', grade: 'Setup 級別', session: '時段', hour: '紐約時段', symbol: '股票',
   tm: '時光機', news: '新聞', earn: '業績' };
-export const VALUE_ZH = { pre: '盤前', open: '開市第一個鐘', mid: '午市', close: '收市前', after: '盤後', night: '夜晚', weekend: '週末', us: '美股時段', off: '非美股時段',
+export const VALUE_ZH = { pass: '會批', netrr: '會因 R:R 拒絕', rule: '會因規則拒絕', picks: '會因唔喺 picks 拒絕', mark: '你嘅標記會擋', pre: '盤前', open: '開市第一個鐘', mid: '午市', close: '收市前', after: '盤後', night: '夜晚', weekend: '週末', us: '美股時段', off: '非美股時段',
   favour: '偏 target', even: '五五波', against: '偏 stop', earnings: '有業績', news: '有新聞', quiet: '冇新聞', yes: '有', no: '冇', long: 'long', short: 'short' };
 
 // Fred's hand-drawn chart marks against one proposal. Auto marks and marks placed after the signal bar don't count.
@@ -55,7 +57,9 @@ export function markCheck(plan, marks) {
   const mss = latestMss(mine);
   const ranges = [plan.poi, plan.fvg].filter(r => r && Number.isFinite(r.lo) && Number.isFinite(r.hi));
   const withIds = zones.filter(m => m.dir === side && ranges.some(r => zone(m).lo <= r.hi && zone(m).hi >= r.lo)).map(m => m.id);
-  const summary = { confluence: withIds.length > 0, with: withIds, mss: mss?.dir ?? null, count: mine.length };
+  // Fred's own SL / target (latest of each before the signal): recorded for review, never used for the trade.
+  const level = type => mine.filter(m => m.type === type && Number.isFinite(m.p1)).sort((a, b) => (a.at ?? a.t1) - (b.at ?? b.t1)).at(-1)?.p1 ?? null;
+  const summary = { confluence: withIds.length > 0, with: withIds, mss: mss?.dir ?? null, count: mine.length, sl: level('sl'), tp: level('tp') };
   if (mss && mss.dir !== side) return { veto: `MARK · your ${mss.dir} MSS ${mss.tf ?? ''} @ ${px(mss.p1)} is against this ${side === 'bull' ? 'long' : 'short'}`, against: mss.id, summary };
   const inside = zones.find(m => m.dir !== side && zone(m).lo <= plan.entry && plan.entry <= zone(m).hi);
   if (inside) return { veto: `MARK · entry ${px(plan.entry)} is inside your ${inside.dir} ${inside.type.toUpperCase()} ${inside.tf ?? ''} ${px(zone(inside).lo)}–${px(zone(inside).hi)}`, against: inside.id, summary };
@@ -79,9 +83,26 @@ export const ruleLabel = r => RULES[r.rule]?.label(r.value ?? '') ?? r.rule;
 export const timeExitMs = cfg => Number.isFinite(cfg.timeExitMin) && cfg.timeExitMin > 0 ? cfg.timeExitMin * 60_000 : Infinity;
 
 // Decide on one proposal. Returns { ok, reason, size } where size has qty, riskUSDT, netRR.
-export function preTrade(plan, { cfg, equity, openNotional, openCount, holding, spec, book, funding, active }) {
-  const f = features(plan);
-  for (const r of active) if (RULES[r.rule]?.test(f, r.value)) return { ok: false, reason: `RULE · ${ruleLabel(r)}` };
+// Size one plan at 1 % risk within the notional / leverage room and the exchange filters (also used when Fred forces a declined
+// proposal through). Returns null when the size is below the exchange minimum.
+export function sizeFor(plan, { cfg, equity, openNotional = 0, spec, funding = null }) {
+  const due = funding && funding.next > plan.signalAt && funding.next < plan.expiresAt + timeExitMs(cfg);
+  const e = economics(plan, cfg, funding?.rate ?? 0, due);
+  if (!(e.riskUnit > 0)) return null;
+  const riskUSDT = equity * cfg.riskPct / 100, room = Math.min(cfg.maxNotional, equity * cfg.levCap - openNotional), step = spec?.stepSize || 0.001;
+  const q = Number((Math.floor(Math.min(riskUSDT / e.riskUnit, room / plan.entry) / step + 1e-9) * step).toFixed(10));
+  if (!(q > 0) || q < (spec?.minQty ?? 0) || q * plan.entry < (spec?.minNotional ?? 5)) return null;
+  return { qty: q, riskUSDT: q * e.riskUnit, netRR: e.netRR, notional: q * plan.entry };
+}
+
+// Decide on one proposal. bypass (data-collection mode, Fred 2026-11-29): 'rules' skips approved / learned rules, 'netrr' skips the
+// net R:R floor while the net reward stays above 0. Skipped gates come back in `waived` so the trade records what was waived.
+export function preTrade(plan, { cfg, equity, openNotional, openCount, holding, spec, book, funding, active }, { bypass = [] } = {}) {
+  const f = features(plan), skip = new Set(bypass), waived = [];
+  for (const r of active) if (RULES[r.rule]?.test(f, r.value)) {
+    if (!skip.has('rules')) return { ok: false, reason: `RULE · ${ruleLabel(r)}` };
+    waived.push(`RULE · ${ruleLabel(r)}`); break;
+  }
   if (holding) return { ok: false, reason: 'ALREADY_IN_SYMBOL' };
   if (openCount >= cfg.maxOpen) return { ok: false, reason: 'MAX_OPEN_POSITIONS' };
   if (book && book.bid > 0 && book.ask > 0) {
@@ -91,14 +112,18 @@ export function preTrade(plan, { cfg, equity, openNotional, openCount, holding, 
   // With no time exit the hold is open-ended, so the next funding always counts.
   const due = funding && funding.next > plan.signalAt && funding.next < plan.expiresAt + timeExitMs(cfg);
   const e = economics(plan, cfg, funding?.rate ?? 0, due);
-  if (!(e.netRR >= cfg.minNetRR)) return { ok: false, reason: `NET_RR ${Number.isFinite(e.netRR) ? e.netRR.toFixed(2) : '—'} < ${cfg.minNetRR}`, netRR: e.netRR };
+  if (!(e.netRR >= cfg.minNetRR)) {
+    const why = `NET_RR ${Number.isFinite(e.netRR) ? e.netRR.toFixed(2) : '—'} < ${cfg.minNetRR}`;
+    if (!(skip.has('netrr') && e.netRR > 0)) return { ok: false, reason: why, netRR: e.netRR };
+    waived.push(why);
+  }
   const riskUSDT = equity * cfg.riskPct / 100;
   const room = Math.min(cfg.maxNotional, equity * cfg.levCap - openNotional);
   const step = spec?.stepSize || 0.001;
   const qty = Math.floor(Math.min(riskUSDT / e.riskUnit, room / plan.entry) / step + 1e-9) * step;
   const q = Number(qty.toFixed(10));
   if (!(q > 0) || q < (spec?.minQty ?? 0) || q * plan.entry < (spec?.minNotional ?? 5)) return { ok: false, reason: 'SIZE_BELOW_EXCHANGE_MINIMUM' };
-  return { ok: true, reason: 'APPROVED', size: { qty: q, riskUSDT: q * e.riskUnit, netRR: e.netRR, notional: q * plan.entry } };
+  return { ok: true, reason: waived.length ? 'COLLECT' : 'APPROVED', waived, size: { qty: q, riskUSDT: q * e.riskUnit, netRR: e.netRR, notional: q * plan.entry } };
 }
 
 // Post-trade grade: process and outcome, with the ✓/✗ items shown on the review wall.

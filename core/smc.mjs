@@ -153,7 +153,8 @@ export function smcCycle(state, market, core, { now = market.t } = {}) {
   const src = market.smcBars ?? market.bars;
   for (const s of new Set([...coins, ...held])) if (src[s]?.length) D[s] = framesFrom1m(src[s]);
   const { h } = core;
-  h.prep(SMC_CFG, SMC_ADJ, smc.acct);
+  // Collection mode (cfg.collect.smc): the raw settings, without the crypto Reviewer's rules.
+  h.prep(SMC_CFG, state.cfg.collect?.smc ? {} : SMC_ADJ, smc.acct);
   const from = smc.lastStep ? smc.lastStep + M5 : end, tickFrom = Math.max(from, end - 11 * M5);
   const fund = Object.fromEntries(Object.entries(market.funding ?? {}).map(([s, f]) => [s, { r: f.rate, next: f.next }]));
   h.veto = c => {
@@ -170,7 +171,7 @@ export function smcCycle(state, market, core, { now = market.t } = {}) {
     if (r.scan) {
       smc.scan = { t: T, cands: r.scan.cands };
       for (const c of r.scan.cands.filter(c => c.took || c.skip === 'TRADING_OFF' || /^MARK/.test(c.skip ?? '')))
-        smc.decisions.unshift({ t: T, symbol: `${c.b}USDT`, side: c.side, status: c.took ? 'Entered' : 'Declined', reason: c.took ? `${c.tf} ${c.zone} q ${c.q ?? '?'}` : c.skip });
+        smc.decisions.unshift({ t: T, symbol: `${c.b}USDT`, side: c.side, status: c.took ? 'Entered' : 'Declined', reason: c.took ? `${c.tf} ${c.zone} q ${c.q ?? '?'}` : c.skip, ...(c.took && state.cfg.collect?.smc ? { raw: true } : {}) });
     }
   }
   delete smc.stepT;

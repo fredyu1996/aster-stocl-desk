@@ -11,6 +11,8 @@
 import { features } from './reviewer.mjs';
 
 export const LEARN_FIELDS = ['pattern', 'side', 'poi', 'grade', 'session', 'hour', 'symbol', 'tm', 'news', 'earn'];
+// Not learned: `gate` (what the Reviewer would have said in data-collection mode). An `avoid gate=netrr` rule would only restate
+// the net R:R floor, and collection mode waives rules anyway; the gate split is reported in the Backtest panel instead.
 export const LEARN = { minHalf: 6, discAvg: -0.15, valAvg: -0.1, total: -3, maxBlocked: 0.5, minRest: 10 };
 
 const avg = xs => xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0;

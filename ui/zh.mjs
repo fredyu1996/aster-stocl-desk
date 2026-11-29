@@ -17,24 +17,28 @@ const REASON = {
   NO_ASSOCIATED_FVG: 'displacement 冇留低 FVG', FRESH_CAUSAL_15M_POI: '新鮮 15m POI', '5M_MSS_DISPLACEMENT': '5m MSS + displacement',
   INVALID_PERPETUAL_PLAN: 'entry / stop / target 唔成立', PROPOSAL: 'Proposal', TRADING_OFF: '交易已關', NOT_IN_PICKS: '唔喺 picks',
   ALREADY_IN_SYMBOL: '呢隻已經有倉', MAX_OPEN_POSITIONS: '到咗持倉上限', SIZE_BELOW_EXCHANGE_MINIMUM: 'size 低過交易所下限', APPROVED: '批准',
-  NO_DATA: '冇數據',
+  NO_DATA: '冇數據', FRED_REJECT: '你喺心水牆拒絕咗', FRED_OVERRIDE: '你推翻咗 Reviewer，照做', COLLECT: '收集模式：照做',
 };
 // A decline / scanner reason: exact codes first, then the coded prefixes core writes (NET_RR, SPREAD, RULE, MARK).
 export function rsn(r) {
   const s = String(r ?? '');
   if (REASON[s]) return REASON[s];
   if (s.startsWith('SPREAD')) return s.replace('SPREAD', '點差');
+  if (s.startsWith('NET_RR')) return s.replace('NET_RR', 'Net R:R');
   if (s.startsWith('RULE · ')) return `規則 · ${s.slice(7)}`;
   if (s.startsWith('MARK · your')) return `你嘅標記 · ${s.slice(12).replace(/ is against this (long|short)/, ' 同呢單 $1 對頭')}`;
   if (s.startsWith('MARK · entry')) return `你嘅標記 · entry ${s.slice(13).replace(/ is inside your /, ' 喺你嘅 ').replace(/$/, ' 入面')}`;
   return s.replaceAll('_', ' ');
 }
 
+// A decision with what collection mode waived or what Fred overrode.
+export const why = d => `${rsn(d.reason)}${d.waived?.length ? `（略過：${d.waived.map(rsn).join("、")}）` : d.overrode ? `（原本：${rsn(d.overrode)}）` : ""}`;
+
 export const EXIT = { Stop: '止蝕', Target: '止賺', 'Time exit': '時間離場', 'No fill': '冇成交' };
 export const ex = r => EXIT[r] ?? r ?? '';
 export const DECISION = { Approved: '批准', Declined: '拒絕', Entered: '入咗' };
 export const dec = s => DECISION[s] ?? s ?? '';
-export const EVENT = { LEARNED: '學到規則', RETIRED: '規則退役', CLOSED: '平倉', 'NO FILL': '冇成交', FILLED: '成交', PROPOSAL: 'Proposal', DECLINED: '拒絕', APPROVED: '批准', VOLUME: '成交量', FLOW: '資金流' };
+export const EVENT = { OVERRIDDEN: '你照做咗', COLLECT: '收集模式照做', REJECTED: '你拒絕咗', LEARNED: '學到規則', RETIRED: '規則退役', CLOSED: '平倉', 'NO FILL': '冇成交', FILLED: '成交', PROPOSAL: 'Proposal', DECLINED: '拒絕', APPROVED: '批准', VOLUME: '成交量', FLOW: '資金流' };
 export const evt = s => EVENT[s] ?? String(s ?? '').replace(/^GRADE /, '評分 ');
 export const side = d => (d === 1 || d === 'L' ? 'Long' : 'Short');
 
@@ -55,7 +59,7 @@ export const ROOT = { risk_sizing: '風險 / 注碼', execution: '執行', marke
 export const FIELD = { pattern: '1H 形態', side: '方向', poi: '15m POI', grade: 'Setup 級別', session: '時段', marks: '你嘅標記' };
 export const FILTER = { 'Your MSS mark': '你嘅 MSS 標記', 'Your FVG / OB mark': '你嘅 FVG / OB 標記', 'Your marks': '你嘅標記', 'Approved rule': '你批咗嘅規則',
   'Net R:R < min': 'Net R:R 唔夠', Spread: '點差', 'Not in picks': '唔喺 picks', 'Max open': '持倉上限', 'Already in symbol': '已經有倉',
-  'Size minimum': 'Size 下限', 'Trading off': '交易已關' };
+  'Size minimum': 'Size 下限', 'Trading off': '交易已關', 'Fred rejected': '你拒絕咗' };
 export const filt = f => FILTER[f] ?? f;
 
 // Grade items saved on trades before 2026-11-26 are English; newer ones come from core in Chinese.
