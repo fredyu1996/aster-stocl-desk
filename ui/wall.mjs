@@ -474,7 +474,7 @@ export function createChartWall(root, api) {
     if (ord) return [`Trader 掛 ${ord.direction === 1 ? 'buy' : 'sell'} limit @ ${fmt(ord.entry)}`, 'warn'];
     if (st.skips.includes(sym)) return ['你剔走咗：Trader 唔會做', 'muted'];
     const d = (st.decisions ?? []).find(x => x.symbol === sym && Date.now() - x.t < 6 * 36e5);
-    if (d) return [`Reviewer ${zh.dec(d.status)}：${zh.rsn(d.reason)}`, d.status === 'Approved' ? 'up' : 'warn'];
+    if (d) return [`Reviewer ${zh.dec(d.status)}：${zh.why(d)}`, d.status === 'Approved' ? 'up' : 'warn'];
     if (s?.status === 'QUALIFIED') return ['PMR 出咗 proposal，交 Reviewer 核', 'warn'];
     const mss = latestMss(marksOf(sym));
     if (mss) return [`等 PMR setup · 你最新 ${mss.dir === 'bull' ? 'Bull' : 'Bear'} MSS → Trader 只做 ${mss.dir === 'bull' ? 'long' : 'short'}`, mss.dir === 'bull' ? 'up' : 'down'];
@@ -485,7 +485,7 @@ export function createChartWall(root, api) {
   function tileHTML(sym) {
     return `<article class="cw-tile" data-sym="${esc(sym)}">
       <div class="cw-th"><b class="cw-sym">${esc(short(sym))}</b><span class="cw-px"></span><span class="cw-chg"></span><span class="cw-stage"></span>
-        <div class="cw-acts"><button data-pin title="Pin：一直留喺牆上">★ Pin</button><button data-reject hidden title="Reviewer 批咗嘅 PMR 掛單：你唔做，就取消佢">✕ 拒絕呢單</button><button data-skip title="剔走：Trader 唔會做佢">剔走</button><button data-big>放大</button></div></div>
+        <div class="cw-acts"><button data-pin title="Pin：一直留喺牆上">★ Pin</button><button data-reject hidden title="Reviewer 批咗嘅 PMR 掛單：你唔做，就取消佢">✕ 拒絕呢單</button><button data-take hidden title="Reviewer 拒絕咗嘅 PMR proposal：你照做，就掛返張 limit">✓ 照做</button><button data-skip title="剔走：Trader 唔會做佢">剔走</button><button data-big>放大</button></div></div>
       <div class="cw-sub"><span class="cw-trader"></span><div class="cw-tfs">${TFS.map(t => `<button data-tf="${t}">${t}</button>`).join('')}</div></div>
       <div class="cw-fig"><canvas aria-label="${esc(short(sym))} chart"></canvas><div class="cw-hud"></div></div></article>`;
   }
@@ -513,18 +513,21 @@ export function createChartWall(root, api) {
       const sg = el.querySelector('.cw-stage'); sg.textContent = `${zh.st(status)} · ${WHY[p.why] ?? p.why}`; sg.style.color = statusColor(status);
       const [txt, cls] = traderNote(p.symbol), tr = el.querySelector('.cw-trader'); tr.textContent = txt; tr.className = `cw-trader ${cls}`;
       el.querySelector('[data-reject]').hidden = !st.orders.some(o => o.symbol === p.symbol);
+      const tk = api.takeable(p.symbol), tb = el.querySelector('[data-take]');
+      tb.hidden = !tk || st.orders.some(o => o.symbol === p.symbol);
+      if (tk) tb.title = `Reviewer 拒絕咗：${zh.rsn(tk.reason)}。撳就照做，掛返張 limit`;
       const pin = st.pins.includes(p.symbol), skip = st.skips.includes(p.symbol);
       const pb = el.querySelector('[data-pin]'); pb.classList.toggle('on', pin); pb.setAttribute('aria-pressed', pin);
       const sb = el.querySelector('[data-skip]'); sb.classList.toggle('on', skip); sb.setAttribute('aria-pressed', skip);
     }
     const st2 = api.state();
-    $('[data-sub]').textContent = `Screener 心水 ${picks().length} 隻 · ${st2.cfg.picksOnly ? 'Trader 只會喺呢度揀單' : 'Picks-only 已關：Trader 會做所有 watch 嘅股'} · 你手畫嘅 MSS 同 FVG/OB 會令 Trader 拒絕對頭嘅單（自動標記唔計）`;
+    $('[data-sub]').textContent = `Screener 心水 ${picks().length} 隻 · ${st2.cfg.collect?.pmr ? '收集數據模式：Reviewer 拒絕嘅單都照做' : st2.cfg.picksOnly ? 'Trader 只會喺呢度揀單' : 'Picks-only 已關：Trader 會做所有 watch 嘅股'} · 你手畫嘅 MSS 同 FVG/OB 會令 Trader 拒絕對頭嘅單（自動標記唔計）`;
   }
   function renderRail() {
     if (document.activeElement?.closest('.cw-rail input')) return;
     const st = api.state(), scan = api.scan(), ps = picks(), inPicks = new Set(ps.map(p => p.symbol));
     const others = Object.values(scan).filter(s => !inPicks.has(s.symbol));
-    const dec = (st.decisions ?? []).filter(d => inPicks.has(d.symbol) || d.reason === 'NOT_IN_PICKS').slice(0, 8);
+    const dec = (st.decisions ?? []).filter(d => inPicks.has(d.symbol) || d.reason === 'NOT_IN_PICKS' || d.waived || d.overrode).slice(0, 8);
     const sym = s => `<b>${esc(short(s))}</b>`;
     rail.innerHTML = `
       <h3>Trader 揀單範圍</h3>
@@ -537,7 +540,7 @@ export function createChartWall(root, api) {
       <h3>其他掃描中</h3>
       <ul>${others.map(s => `<li>${sym(s.symbol)}<span style="color:${statusColor(s.status)}">${esc(zh.st(s.status))}</span><span class="why"><button data-pinsym="${esc(s.symbol)}">★</button></span></li>`).join('') || '<li class="muted">冇</li>'}</ul>
       <h3>Reviewer 最近決定</h3>
-      <ul>${dec.map(d => `<li>${sym(d.symbol)}<span class="${d.status === 'Approved' ? 'up' : 'warn'}">${esc(zh.dec(d.status))}</span><span class="why">${esc(zh.rsn(d.reason))}${st.orders.some(o => o.id === d.id) ? ` <button data-rejectsym="${esc(d.symbol)}">✕ 拒絕</button>` : ''}</span></li>`).join('') || '<li class="muted">未有 proposal</li>'}</ul>`;
+      <ul>${dec.map(d => `<li>${sym(d.symbol)}<span class="${d.status === 'Approved' ? 'up' : 'warn'}">${esc(zh.dec(d.status))}</span><span class="why">${esc(zh.why(d))}${st.orders.some(o => o.id === d.id) ? ` <button data-rejectsym="${esc(d.symbol)}">✕ 拒絕</button>` : ''}${api.takeable(d.symbol)?.id === d.id && !st.orders.some(o => o.symbol === d.symbol) ? ` <button data-take-id="${esc(d.id)}">✓ 照做</button>` : ''}</span></li>`).join('') || '<li class="muted">未有 proposal</li>'}</ul>`;
   }
 
   function setTool(t) {
@@ -576,6 +579,13 @@ export function createChartWall(root, api) {
     if (!confirm(`拒絕 ${short(sym)} 呢張 PMR ${o.direction === 1 ? 'buy' : 'sell'} limit @ ${fmt(o.entry)}？\n掛單會取消，postmortem 之後會話你知佢原本會點。`)) return;
     api.rejectOrder(sym).then(msg => hint(msg));
   }
+  function take(id) {
+    const d = (api.state().decisions ?? []).find(x => x.id === id);
+    if (!d) return hint('搵唔到呢個 proposal。');
+    const p = d.plan;
+    if (!confirm(`照做 ${short(d.symbol)} 呢張 PMR ${p.direction === 1 ? 'buy' : 'sell'} limit @ ${fmt(p.entry)}？\nReviewer 拒絕嘅原因：${zh.rsn(d.reason)}\nStop ${fmt(p.stop)} · Target ${fmt(p.target)} · 1% 風險。張單會記低係你推翻 Reviewer 做嘅。`)) return;
+    api.forceOrder(id).then(msg => hint(msg));
+  }
   root.addEventListener('click', e => {
     const b = e.target.closest('button,[data-go]');
     if (!b) return;
@@ -594,6 +604,8 @@ export function createChartWall(root, api) {
     if (b.hasAttribute('data-skip') && sym) return api.togglePick(sym, 'skip');
     if (b.hasAttribute('data-reject') && sym) return reject(sym);
     if (b.dataset.rejectsym) return reject(b.dataset.rejectsym);
+    if (b.hasAttribute('data-take') && sym) { const d = api.takeable(sym); return d ? take(d.id) : hint(`${short(sym)} 冇可以照做嘅 proposal（時間窗可能過咗）。`); }
+    if (b.dataset.takeId) return take(b.dataset.takeId);
     if (b.hasAttribute('data-big') && sym) {
       const on = !tile.classList.contains('big'); tile.classList.toggle('big', on); b.classList.toggle('on', on); b.textContent = on ? '縮返' : '放大';
       wall.setActive(sym); if (on) tile.scrollIntoView({ block: 'nearest' });
