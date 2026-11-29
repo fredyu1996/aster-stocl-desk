@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { stats } from '../bot/backtest.mjs';
 import { freshState } from '../core/desk.mjs';
-import { framesFrom1m, H, M15, M5, makeCore, nClosed, smcCycle, smcSource, viewAt, withSmc, SMC_ADJ, SMC_CFG } from '../core/smc.mjs';
+import { framesFrom1m, H, M15, M5, makeCore, nClosed, smcCycle, smcSource, tickerAt, viewAt, withSmc, withTradeVolume, SMC_ADJ, SMC_CFG } from '../core/smc.mjs';
 
 const MIN = 60_000, T0 = Date.UTC(2026, 10, 20, 0, 0);
 // 1m desk bars, t = close time, a slow up-drift with a wiggle
@@ -21,6 +21,18 @@ test('1m bars aggregate to 5m / 15m / 1h rows by open time, and the view only se
   assert.equal(v.k.length, 5);
   assert.ok(v.k.every(b => b[0] + (b === v.k.at(-1) ? 0 : M15) <= T));
   assert.equal(v.last, F.m5[nClosed(F.m5, M5, T) - 1][4]);
+});
+
+test('mark bars take quote / taker-buy volume from traded bars at the same close time (Aster mark klines carry 0)', () => {
+  const mark = ones(24 * 60).map(b => ({ ...b, o: b.o + 1, q: 0, tb: 0 })), trade = ones(24 * 60).filter((_, i) => i % 3);
+  const m = withTradeVolume(mark, trade);
+  assert.equal(m.length, mark.length);
+  assert.deepEqual([m[1].t, m[1].o, m[1].c], [mark[1].t, mark[1].o, mark[1].c]); // prices stay mark
+  assert.deepEqual([m[1].q, m[1].tb, m[0].q], [1000, 600, 0]); // no traded bar that minute = no volume
+  assert.equal(mark[1].q, 0); // input untouched
+  const F = framesFrom1m(m);
+  assert.ok(tickerAt(F, T0 + 24 * H, 100).qv > 0);
+  assert.equal(tickerAt(framesFrom1m(mark), T0 + 24 * H, 100).qv, 0);
 });
 
 test("the crypto desk's SMC code loads offline in the sandbox with Fred's rules in force", async () => {

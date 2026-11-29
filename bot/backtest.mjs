@@ -26,7 +26,7 @@ import { simulatePlan } from '../core/postmortem.mjs';
 import { features, preTrade } from '../core/reviewer.mjs';
 import { loadNews, newsTag } from '../core/news.mjs';
 import { timeMachine } from '../core/timemachine.mjs';
-import { framesFrom1m, M5, makeCore, runStep, smcSource, smcTrade, SMC_ADJ, SMC_CFG, SMC_SOURCE } from '../core/smc.mjs';
+import { framesFrom1m, M5, makeCore, runStep, smcSource, smcTrade, withTradeVolume, SMC_ADJ, SMC_CFG, SMC_SOURCE } from '../core/smc.mjs';
 
 const API = 'https://fapi.asterdex.com', DAY = 864e5, WARM = 5 * DAY;
 const COLLECT = process.env.BT_COLLECT === '0' ? { pmr: false, smc: false } : { ...DEFAULT_CFG.collect };
@@ -211,6 +211,12 @@ export async function run({ days = 180, top = 10, symbols, now = Date.now(), sou
     smcData = {};
     for (const s of Object.keys(data)) { const b = await cachedBars(s, W0 - WARM, END, smcSource); if (b.length >= 1000) smcData[s] = b; }
     log(`SMC bars (${smcSource}) loaded`);
+  }
+  if (process.env.BT_SMC !== '0' && smcSource === 'mark') {
+    const vol = {};
+    for (const s of Object.keys(smcData)) vol[s] = source === 'trade' ? data[s] : await cachedBars(s, W0 - WARM, END, 'trade');
+    smcData = Object.fromEntries(Object.entries(smcData).map(([s, b]) => [s, withTradeVolume(b, vol[s])]));
+    log('SMC mark bars: volume from traded bars');
   }
   const smc = process.env.BT_SMC === '0' ? { rows: [], open: 0, equity: null, skips: {} } : await smcRun(smcData, { from: W0, to: END, exInfo, adj: COLLECT.smc ? {} : SMC_ADJ });
   log(`SMC: ${smc.rows.length} trades (${((Date.now() - T0) / 1e3).toFixed(0)} s)`);

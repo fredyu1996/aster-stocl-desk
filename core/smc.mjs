@@ -82,6 +82,12 @@ export function rowsFrom1m(one, len) {
   }
   return out;
 }
+// Aster mark-price klines carry 0 volume, which fails the core's 24h volume gate on every candidate (0 trades).
+// Mark OHLC + the traded bar's q / tb at the same close time; no traded bar that minute = no volume.
+export function withTradeVolume(mark, trade) {
+  const vol = new Map((trade ?? []).map(b => [b.t, b]));
+  return mark.map(b => { const x = vol.get(b.t); return { ...b, v: x?.v ?? 0, q: x?.q ?? 0, tb: x?.tb ?? 0 }; });
+}
 export const framesFrom1m = one => ({ m5: rowsFrom1m(one, M5), m15: rowsFrom1m(one, M15), h1: rowsFrom1m(one, H) });
 // count of bars (sorted by open time) closed by T
 export function nClosed(B, len, T) { let lo = 0, hi = B.length; while (lo < hi) { const m = (lo + hi) >> 1; if (B[m][0] + len <= T) lo = m + 1; else hi = m; } return lo; }
@@ -151,7 +157,8 @@ export function smcCycle(state, market, core, { now = market.t } = {}) {
   const coins = state.cfg.smcScope === 'picks' ? state.picks.map(p => p.symbol) : market.universe.watch.filter(s => !state.skips.includes(s));
   const D = {};
   const src = market.smcBars ?? market.bars;
-  for (const s of new Set([...coins, ...held])) if (src[s]?.length) D[s] = framesFrom1m(src[s]);
+  const vol = market.smcSource === 'mark' ? market.tradeBars : null;
+  for (const s of new Set([...coins, ...held])) if (src[s]?.length) D[s] = framesFrom1m(vol ? withTradeVolume(src[s], vol[s]) : src[s]);
   const { h } = core;
   // Collection mode (cfg.collect.smc): the raw settings, without the crypto Reviewer's rules.
   h.prep(SMC_CFG, state.cfg.collect?.smc ? {} : SMC_ADJ, smc.acct);
