@@ -16,7 +16,7 @@ const SPAN = { '1m': 6e4, '5m': 3e5, '15m': 9e5, '1h': 36e5, '4h': 144e5, '1d': 
 const TOOLS = [['cursor', '游標', 'V'], ['fvg', 'FVG', 'F'], ['ob', 'OB', 'O'], ['mss', 'MSS', 'M'], ['liq', 'Liquidity', 'L'],
   ['HH', 'HH', '1'], ['HL', 'HL', '2'], ['LH', 'LH', '3'], ['LL', 'LL', '4'], ['sl', '我嘅 SL', 'S'], ['tp', '我嘅 Target', 'T'], ['erase', '擦走', 'E']];
 const HINT = {
-  cursor: '拖動平移 · 滾輪縮放 · Shift + 滾輪左右移 · 雙擊重設 · 拖到最左會自動載入更早嘅 K 線',
+  cursor: '拖動平移 · 滾輪縮放 · 喺右邊價軸上下拖 = 拉高 / 壓扁 · 喺底部時間軸左右拖 = 放大 / 縮細 · 雙擊價軸或者撳「自動」還原 · 雙擊圖重設',
   fvg: 'FVG：拖一個框，會吸附 K 線開收高低。B 轉 Bull / Bear。入場價落喺你反方向嘅 FVG/OB 入面，Trader 唔會做。',
   ob: 'OB：拖一個框標 order block。同方向撞到 PMR 個 POI 會記低做 confluence。',
   mss: 'MSS：由轉勢位拖一條橫線。你最新嗰條 MSS 決定 Trader 做邊個方向（Bull 只做 long，Bear 只做 short）。', liq: 'Liquidity：撳一下。高過現價係 BSL，低過係 SSL。',
@@ -54,7 +54,7 @@ const cache = {};
 
 class Chart {
   constructor(wall, el, sym) {
-    Object.assign(this, { wall, el, sym, bars: [], bw: 7, end: 0, W: 0, H: 0, hover: null, down: null, prev: null, err: '' });
+    Object.assign(this, { wall, el, sym, bars: [], bw: 7, end: 0, W: 0, H: 0, hover: null, down: null, prev: null, err: '', yMan: null });
     this.fig = el.querySelector('.cw-fig'); this.cv = this.fig.querySelector('canvas'); this.ctx = this.cv.getContext('2d');
     this.hud = this.fig.querySelector('.cw-hud');
     this.ro = new ResizeObserver(() => this.resize()); this.ro.observe(this.fig);
@@ -65,7 +65,7 @@ class Chart {
     cv.addEventListener('pointerup', e => this.pup(e));
     cv.addEventListener('pointercancel', () => { this.down = null; this.prev = null; this.draw(); });
     cv.addEventListener('pointerleave', () => { if (!this.down) { this.hover = null; this.draw(); } });
-    cv.addEventListener('dblclick', () => this.reset());
+    cv.addEventListener('dblclick', e => { if (this.zone(this.pt(e)) === 'price') { this.yMan = null; this.draw(); } else this.reset(); });
     this.setTf(wall.tfOf(sym));
   }
   setTf(tf) {
@@ -105,7 +105,21 @@ class Chart {
       this.bars = merged; this.end += merged.length - before; this.draw();
     } catch { /* keep what we have */ } finally { this.oldBusy = false; }
   }
-  reset() { this.bw = 7; this.end = this.bars.length + 4; this.draw(); }
+  reset() { this.bw = 7; this.end = this.bars.length + 4; this.yMan = null; this.draw(); }
+  // Axis areas (Fred, 2026-11-29: drag the axes to zoom, like TradingView): the price axis on the right, the time axis at the
+  // bottom, and the corner between them = the 自動 (auto price scale) button.
+  zone(p) {
+    if (p.x >= this.cw && p.y >= this.ch) return 'auto';
+    if (p.x >= this.cw) return 'price';
+    if (p.y >= this.ch) return 'time';
+    return 'plot';
+  }
+  // Price scale from a drag on the price axis: down = wider range (squeeze the candles), up = narrower (stretch), around the middle.
+  stretchY(f) {
+    const mid = (this.hi + this.lo) / 2, half = Math.max((this.hi - this.lo) / 2 * f, Math.abs(mid) * 1e-5);
+    this.yMan = { hi: mid + half, lo: mid - half }; this.draw();
+  }
+  toolCursor() { const t = this.wall.tool(); return t === 'cursor' ? 'grab' : t === 'erase' ? 'pointer' : 'crosshair'; }
   resize() {
     const r = this.fig.getBoundingClientRect();
     if (!r.width || !r.height) return;
@@ -175,6 +189,7 @@ class Chart {
   }
   scale(layer) {
     const b = this.bars, n = b.length, s = Math.max(0, Math.floor(this.start)), e = Math.min(n - 1, Math.ceil(this.end));
+    if (this.yMan) { this.hi = this.yMan.hi; this.lo = this.yMan.lo; return [s, e]; }
     let hi = -Infinity, lo = Infinity;
     for (let i = s; i <= e; i++) { if (b[i].h > hi) hi = b[i].h; if (b[i].l < lo) lo = b[i].l; }
     if (!Number.isFinite(hi)) { hi = b[n - 1].h; lo = b[n - 1].l; }
@@ -258,7 +273,7 @@ class Chart {
     c.setLineDash([]); c.restore();
     c.font = `600 11.5px ${FONT}`; c.textBaseline = 'middle'; c.textAlign = 'left';
     const box = (txt, yy, bg, fg) => { c.fillStyle = bg; c.fillRect(cw, yy - 9, AX, 18); c.fillStyle = fg; c.fillText(txt, cw + 6, yy); };
-    box(fmt(lc), ly, lup ? UP : DOWN, '#0b1120');
+    box(fmt(lc), Math.min(ch - 9, Math.max(9, ly)), lup ? UP : DOWN, '#0b1120');   // pinned to the axis edge when the price is off-screen
     let hi = n - 1;
     if (hx != null) {
       box(fmt(this.py(h.y)), h.y, '#334155', '#e2e8f0');
@@ -266,6 +281,10 @@ class Chart {
       const tl = tlabel(b[hi].t, this.tf, 'full'), tw = c.measureText(tl).width + 12;
       c.fillStyle = '#334155'; c.fillRect(hx - tw / 2, ch + 1, tw, BX - 2); c.fillStyle = '#e2e8f0'; c.textAlign = 'center'; c.fillText(tl, hx, ch + BX / 2);
     }
+    // corner button: 自動 = auto price scale (lit when on); click it, or double-click the price axis, to go back to auto
+    c.fillStyle = this.yMan ? '#3b82f6' : 'rgba(51,65,85,.6)'; c.fillRect(cw + 1, ch + 1, AX - 2, BX - 2);
+    c.fillStyle = this.yMan ? '#fff' : '#94a3b8'; c.font = `600 11px ${FONT}`; c.textAlign = 'center'; c.textBaseline = 'middle';
+    c.fillText(this.yMan ? '自動 ↺' : '自動', cw + AX / 2, ch + BX / 2);
     const k = b[hi];
     this.hud.textContent = `${this.tf}  O ${fmt(k.o)}  H ${fmt(k.h)}  L ${fmt(k.l)}  C ${fmt(k.c)}${k.closed === false ? '  （未收）' : ''}`;
   }
@@ -324,6 +343,7 @@ class Chart {
     e.preventDefault();
     if (!this.bars.length) return;
     const p = this.pt(e);
+    if (this.zone(p) === 'price') return this.stretchY(e.deltaY < 0 ? 1 / 1.1 : 1.1);
     if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
       this.end += (e.deltaX || e.deltaY) / this.bw / 2; this.clampEnd(); this.draw();
       if (this.start < 5) this.older();
@@ -336,20 +356,35 @@ class Chart {
     this.wall.setActive(this.sym);
     const p = this.pt(e);
     try { this.cv.setPointerCapture(e.pointerId); } catch { /* not capturable */ }
-    this.down = { x: p.x, y: p.y, end: this.end, moved: false, a: this.at(p) };
+    const z = this.zone(p);
+    if (z === 'auto') { this.yMan = null; this.draw(); return; }
+    this.down = { x: p.x, y: p.y, end: this.end, moved: false, a: this.at(p), axis: z === 'plot' ? null : z, bw: this.bw,
+      hi: this.yMan?.hi ?? this.hi, lo: this.yMan?.lo ?? this.lo };
   }
   pmove(e) {
     const p = this.pt(e), d = this.down, tool = this.wall.tool();
     this.hover = p;
+    if (!d) { const z = this.zone(p); this.cv.style.cursor = z === 'price' ? 'ns-resize' : z === 'time' ? 'ew-resize' : z === 'auto' ? 'pointer' : this.toolCursor(); }
     if (d) {
       if (Math.abs(p.x - d.x) + Math.abs(p.y - d.y) > 4) d.moved = true;
-      if (DRAG.has(tool)) {
+      if (d.axis === 'price') {
+        // drag down = squeeze (wider price range), drag up = stretch; anchored at the middle of the range when the drag began
+        const mid = (d.hi + d.lo) / 2, half = Math.max((d.hi - d.lo) / 2 * Math.exp((p.y - d.y) * 0.006), Math.abs(mid) * 1e-5);
+        this.yMan = { hi: mid + half, lo: mid - half };
+      } else if (d.axis === 'time') {
+        // drag right = zoom in (wider candles), left = zoom out; the right edge stays where it is
+        this.bw = Math.min(40, Math.max(1.2, d.bw * Math.exp((p.x - d.x) * 0.008)));
+        this.end = d.end; this.clampEnd();
+        if (this.start < 5) this.older();
+      } else if (DRAG.has(tool)) {
         if (d.moved) {
           const q = this.at(p), dir = this.wall.dir();
           this.prev = tool === 'mss' ? { type: 'mss', dir, t1: d.a.t, t2: q.t, p1: d.a.p, tf: this.tf } : { type: tool, dir, t1: d.a.t, t2: q.t, p1: d.a.p, p2: q.p, tf: this.tf };
         }
       } else if (d.moved) {
         this.end = d.end - (p.x - d.x) / this.bw; this.clampEnd();
+        // with a manual price scale the drag also moves the chart up and down
+        if (this.yMan) { const dp = (p.y - d.y) / (this.ch - 20) * (d.hi - d.lo); this.yMan = { hi: d.hi + dp, lo: d.lo + dp }; }
         if (this.start < 5) this.older();
       }
     }
@@ -360,6 +395,7 @@ class Chart {
     this.down = null;
     if (!d) return;
     const p = this.pt(e);
+    if (d.axis) return this.draw();
     if (DRAG.has(tool)) {
       const a = this.prev; this.prev = null;
       if (a && d.moved && (a.type === 'mss' || Math.abs(this.y(a.p1) - this.y(a.p2)) > 2)) this.wall.addMark(this.sym, a); else this.draw();
@@ -546,7 +582,7 @@ export function createChartWall(root, api) {
   function setTool(t) {
     tool = t;
     root.querySelectorAll('[data-tool]').forEach(b => { const on = b.dataset.tool === t; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
-    for (const c of Object.values(charts)) { c.prev = null; c.cv.style.cursor = t === 'cursor' ? 'grab' : t === 'erase' ? 'pointer' : 'crosshair'; c.draw(); }
+    for (const c of Object.values(charts)) { c.prev = null; c.cv.style.cursor = c.toolCursor(); c.draw(); }
     clearTimeout(hintT); hintEl.textContent = HINT[t];
   }
   function setDir(d) {
