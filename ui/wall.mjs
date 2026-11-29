@@ -7,26 +7,27 @@
 // FRED_REJECT and replayed by the postmortem like any other decline.
 // Chart candles come from Aster klines for display only. The scanner and paper fills keep using completed 1m bars.
 import { chartBars } from '../core/aster.mjs';
-import { latestMss } from '../core/reviewer.mjs';
+import { FIB, fibLevel, latestMss } from '../core/reviewer.mjs';
 import { C, FONT, fmt, pct, statusColor } from './charts.mjs';
 import * as zh from './zh.mjs';
 
 const TFS = ['1m', '5m', '15m', '1h', '4h', '1d'];
 const SPAN = { '1m': 6e4, '5m': 3e5, '15m': 9e5, '1h': 36e5, '4h': 144e5, '1d': 864e5 };
 const TOOLS = [['cursor', '游標', 'V'], ['fvg', 'FVG', 'F'], ['ob', 'OB', 'O'], ['mss', 'MSS', 'M'], ['liq', 'Liquidity', 'L'],
-  ['HH', 'HH', '1'], ['HL', 'HL', '2'], ['LH', 'LH', '3'], ['LL', 'LL', '4'], ['en', '我嘅 Entry', 'N'], ['sl', '我嘅 SL', 'S'], ['tp', '我嘅 Target', 'T'], ['erase', '擦走', 'E']];
+  ['HH', 'HH', '1'], ['HL', 'HL', '2'], ['LH', 'LH', '3'], ['LL', 'LL', '4'], ['fib', 'Fib', 'I'], ['en', '我嘅 Entry', 'N'], ['sl', '我嘅 SL', 'S'], ['tp', '我嘅 Target', 'T'], ['erase', '擦走', 'E']];
 const HINT = {
   cursor: '拖動平移 · 滾輪縮放 · 喺右邊價軸上下拖 = 拉高 / 壓扁 · 喺底部時間軸左右拖 = 放大 / 縮細 · 雙擊價軸或者撳「自動」還原 · 雙擊圖重設',
   fvg: 'FVG：拖一個框，會吸附 K 線開收高低。B 轉 Bull / Bear。入場價落喺你反方向嘅 FVG/OB 入面，Trader 唔會做。',
   ob: 'OB：拖一個框標 order block。同方向撞到 PMR 個 POI 會記低做 confluence。',
   mss: 'MSS：由轉勢位拖一條橫線。你最新嗰條 MSS 決定 Trader 做邊個方向（Bull 只做 long，Bear 只做 short）。', liq: 'Liquidity：撳一下。高過現價係 BSL，低過係 SSL。',
   HH: 'HH：撳一支 K 線，標喺最高位。', HL: 'HL：撳一支 K 線，標喺最低位。', LH: 'LH：撳一支 K 線，標喺最高位。', LL: 'LL：撳一支 K 線，標喺最低位。',
+  fib: 'Fib：由 swing 起點拖去終點（例如升浪由低拖去高），會畫 0.5、0.618、0.79 三條回調線。可以畫幾個；擦走工具撳任何一條就刪成個。只做紀錄。',
   en: '我嘅 Entry：撳一支 K 線，喺嗰個價畫你嘅入場位（會吸附開收高低）。每隻股只留最新一條；有 SL 同 Target 就會用佢計 R:R。只做紀錄，唔會落單。',
   sl: '我嘅 SL：撳一支 K 線，喺嗰個價畫你嘅 stop（會吸附開收高低）。每隻股只留最新一條。只做紀錄，唔會改 Trader 嘅 SL。',
   tp: '我嘅 Target：撳一支 K 線，喺嗰個價畫你嘅 target。每隻股只留最新一條；有 SL 同 target 就會顯示 R（有你嘅 Entry 就由 Entry 計，冇就由而家價計）。只做紀錄。',
   erase: 'Erase：撳一個你嘅標記刪走佢。Ctrl+Z 復原。',
 };
-const DRAG = new Set(['fvg', 'ob', 'mss']), TAGS = new Set(['HH', 'HL', 'LH', 'LL']), LEVELS = new Set(['en', 'sl', 'tp']);
+const DRAG = new Set(['fvg', 'ob', 'mss', 'fib']), TAGS = new Set(['HH', 'HL', 'LH', 'LL']), LEVELS = new Set(['en', 'sl', 'tp']);
 const AX = 70, BX = 22, MAX_BARS = 4000, MAX_MARKS = 120;
 const UP = C.up, DOWN = C.down, LIQ = '#fbbf24';
 const WHY = { held: '持倉中', pinned: '★ 你 pin 咗', smc: 'SMC setup', setup: 'PMR setup', volume: '成交額' };
@@ -302,6 +303,18 @@ class Chart {
       if (m.type === 'ob') c.strokeRect(L, T, R - L, B - T);
       else { c.globalAlpha = ga * 0.6; c.beginPath(); c.moveTo(L, T); c.lineTo(cw, T); c.moveTo(L, B); c.lineTo(cw, B); c.stroke(); c.globalAlpha = ga; }
       c.fillStyle = col; c.fillText(m.type.toUpperCase(), L + 4, B - T > 16 ? T + 13 : T - 4);
+    } else if (m.type === 'fib') {
+      // swing leg A → B (faint dashed diagonal) and the three retracement levels, from the leg's start to the right edge
+      const L = Math.min(x1, x2), ya = this.y(m.p1), yb = this.y(m.p2), F = '#fbbf24';
+      c.strokeStyle = rgba(F, 0.45); c.setLineDash([3, 4]); c.beginPath(); c.moveTo(x1, ya); c.lineTo(x2, yb); c.stroke(); c.setLineDash([]);
+      c.textAlign = 'left';
+      for (const r of FIB) {
+        const p = fibLevel(m, r), yy = this.y(p);
+        c.strokeStyle = F; c.globalAlpha = ga * (r === 0.618 ? 1 : 0.8); c.lineWidth = r === 0.618 ? 1.8 : 1.2;
+        c.beginPath(); c.moveTo(L, yy); c.lineTo(cw, yy); c.stroke();
+        c.fillStyle = F; c.fillText(`${r} · ${fmt(p)}`, L + 4, yy - 4);
+      }
+      c.globalAlpha = ga; c.lineWidth = 1.5;
     } else if (m.type === 'mss') {
       const yy = this.y(m.p1);
       c.strokeStyle = col; c.setLineDash([6, 4]); c.beginPath(); c.moveTo(Math.min(x1, x2), yy); c.lineTo(Math.max(x1, x2), yy); c.stroke(); c.setLineDash([]);
@@ -425,6 +438,8 @@ class Chart {
       if (m.type === 'fvg' || m.type === 'ob') {
         const T = this.y(Math.max(m.p1, m.p2)), B = this.y(Math.min(m.p1, m.p2));
         if (p.x >= Math.min(x1, x2) - 4 && p.y >= T - 5 && p.y <= B + 5) return m;
+      } else if (m.type === 'fib') {
+        if (p.x >= Math.min(x1, x2) - 6 && FIB.some(r => Math.abs(p.y - this.y(fibLevel(m, r))) < 7)) return m;
       } else if (m.type === 'mss' || m.type === 'liq' || LEVELS.has(m.type)) {
         const yy = this.y(m.p1), R = m.type === 'mss' ? Math.max(x1, x2) : this.cw;
         if (Math.abs(p.y - yy) < 8 && p.x >= Math.min(x1, x2) - 6 && p.x <= R + 6) return m;

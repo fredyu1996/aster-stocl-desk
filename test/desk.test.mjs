@@ -4,7 +4,7 @@ import { autoLearn } from '../core/learn.mjs';
 import { DEFAULT_CFG, applyPmrPreset, choosePicks, cycle, forceDecision, freshState, normalize, overridable, persistable } from '../core/desk.mjs';
 import { PMR_PRESETS } from '../core/pmr.mjs';
 import { MIN, Scanner } from '../core/pmr.mjs';
-import { economics, features, latestMss, learn, markCheck, preTrade } from '../core/reviewer.mjs';
+import { economics, features, fibLevel, latestMss, learn, markCheck, preTrade } from '../core/reviewer.mjs';
 import { chartBars, pickUniverse } from '../core/aster.mjs';
 import { coach, digest, weekOf } from '../core/digest.mjs';
 import { classifyTrade, filterReport, simulatePlan } from '../core/postmortem.mjs';
@@ -455,6 +455,11 @@ test('Fred\'s own entry / SL / target marks are recorded on the plan (latest bef
   assert.equal(mk.summary.sl, 98.8);
   assert.equal(mk.summary.tp, 103);   // the target drawn after the signal does not count
   assert.equal(mk.summary.en, 100.2);
+  // Fib A 98 -> B 102 drawn before the signal: entry 100 sits at the 0.5 retracement; one that ends after the signal does not count
+  const fib = markCheck(plan(), [{ id: 'f', type: 'fib', t1: T0 - 60 * MIN, t2: T0 - 20 * MIN, p1: 98, p2: 102, at: 1 }, { id: 'g', type: 'fib', t1: T0 - 60 * MIN, t2: T0 + 5 * MIN, p1: 90, p2: 110, at: 2 }]);
+  assert.deepEqual(fib.summary.fib, { a: 98, b: 102, ret: 0.5 });
+  assert.equal(fib.veto, null);
+  assert.equal(fibLevel({ p1: 98, p2: 102 }, 0.618), 102 - 4 * 0.618);
 });
 
 test('a proposal Fred rejects on the picks wall is its own postmortem filter', () => {

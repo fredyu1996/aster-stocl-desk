@@ -1,5 +1,6 @@
 // Candle charts on a 2D canvas (panels and wall textures).
 // Inter for Latin and digits, then a Traditional Chinese face (canvas text falls back per glyph).
+import { FIB, fibLevel } from '../core/reviewer.mjs';
 export const FONT = '"Inter", "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif';
 export const C = { bg: '#0b1120', grid: 'rgba(120,150,210,.12)', text: '#9fb1d4', up: '#34d399', down: '#f87171',
   entry: '#60a5fa', stop: '#f87171', target: '#34d399', zone: 'rgba(250,204,21,.18)', zoneEdge: 'rgba(250,204,21,.7)', boundary: '#c084fc' };
@@ -17,6 +18,7 @@ export function marksOverlay(list = []) {
     else if (m.type === 'mss') lines.push({ price: m.p1, color: col, label: 'MSS', from: m.t1 });
     else if (m.type === 'liq') lines.push({ price: m.p1, color: '#fbbf24', label: m.side === 'SSL' ? 'SSL' : 'BSL', from: m.t1, dash: [2, 4] });
     else if (m.type === 'en' || m.type === 'sl' || m.type === 'tp') lines.push({ price: m.p1, color: { en: '#60a5fa', sl: '#ff5d5d', tp: '#3ee0a0' }[m.type], label: { en: '我嘅 Entry', sl: '我嘅 SL', tp: '我嘅 TP' }[m.type], from: m.t1 });
+    else if (m.type === 'fib' && Number.isFinite(m.p2)) for (const r of FIB) lines.push({ price: fibLevel(m, r), color: '#fbbf24', label: `Fib ${r}`, from: Math.min(m.t1, m.t2 ?? m.t1), dash: [4, 3] });
     else if (m.type === 'tag') marks.push({ t: m.t1, price: m.p1, color: m.label === 'HH' || m.label === 'HL' ? C.up : C.down, label: m.label, above: String(m.label)[1] === 'H' });
   }
   return { zones, lines, marks };
