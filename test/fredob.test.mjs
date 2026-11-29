@@ -79,12 +79,17 @@ test('fredob: cancel before fill: target first, gap through the stop, wait limit
   assert.equal(late.funnel.order, 0);
 });
 
-test('fredob: one position per symbol, a newer setup replaces an unfilled order, min R:R filters', () => {
-  const s2 = { ...SETUP, id: 'L2', knownAt: T0 + MIN };
-  const bars = [[101, 101.2, 100.8, 101], [101, 101.2, 99.5, 101], [101, 104.5, 100.8, 104]].map(([o, h, l, c], i) => ({ t: T0 + (i + 1) * MIN, o, h, l, c, v: 1 }));
-  const r = simulate([SETUP, s2], bars, { minRR: 1 });
-  assert.equal(r.cancels.REPLACED, 1);
+test('fredob: one position per symbol; each limit keeps its own lifetime; min R:R filters', () => {
+  const s2 = { ...SETUP, id: 'L2', knownAt: T0 + MIN, entry: 101, stop: 99 };
+  const bars = [[101.5, 101.6, 101.2, 101.4], [101.4, 101.5, 100.5, 100.8], [100.8, 101, 99.8, 100.2], [100.8, 104.5, 100.8, 104],
+    [104, 104, 100.5, 100.6]].map(([o, h, l, c], i) => ({ t: T0 + (i + 1) * MIN, o, h, l, c, v: 1 }));
+  const r = simulate([SETUP, s2], bars, { minRR: 1, fee: 0 });
+  // bar 2 fills s2 (101); bar 3 would fill SETUP (100) while s2 is open, so SETUP is pulled; s2 hits its target on bar 4
+  assert.deepEqual(r.cancels, { BUSY: 1 });
   assert.equal(r.trades.length, 1);
   assert.equal(r.trades[0].setupAt, T0 + MIN);
+  assert.equal(r.trades[0].why, 'Target');
+  // without s2, SETUP stays live through bars 1–2 (no fill) and fills on bar 3
+  assert.equal(simulate([SETUP], bars, { minRR: 1 }).trades[0].t0, T0 + 3 * MIN);
   assert.equal(simulate([SETUP], bars, { minRR: 3 }).funnel.order, 0);
 });

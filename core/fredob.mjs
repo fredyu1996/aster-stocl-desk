@@ -70,11 +70,12 @@ export function economics(s, { tick, fee, slipTicks }) {
   return { d, risk, reward, netRR: risk > 0 ? reward / risk : 0 };
 }
 
-// Orders and exits on 1m bars. One order or position per symbol: a newer setup replaces an unfilled order and is skipped
-// while a position is open. Fill = trade through the limit by a tick; cancelled before fill when the target is touched,
-// the bar opens through the stop, or the wait passes. Stop beats target in a bar; the target cannot fill on the fill bar.
+// Orders and exits on 1m bars. Every setup's limit lives until filled or cancelled. One position per symbol: a limit that
+// would fill while a position is open, or on the same bar as another fill, is pulled (BUSY). Fill = trade through the limit
+// by a tick. Cancelled before fill when the target is touched, the bar opens through the stop, or the wait passes. An open
+// position is walked first in each bar; stop beats target in a bar; the target cannot fill on the fill bar.
 export function simulate(events, bars1m, { symbol = '', tick = 0.01, fee = 0.0004, slipTicks = 0, minRR = 3, waitH = 120, sweep = false } = {}) {
-  const eps = tick * 1e-7, funnel = { bos: events.length, ob: 0, stop: 0, target: 0, rr: 0, sweep: 0, busy: 0, order: 0, filled: 0 };
+  const eps = tick * 1e-7, funnel = { bos: events.length, ob: 0, stop: 0, target: 0, rr: 0, sweep: 0, order: 0, filled: 0 };
   const cancels = {}, trades = [], setups = [];
   for (const e of events) {
     if (e.ob) funnel.ob++;
@@ -88,8 +89,8 @@ export function simulate(events, bars1m, { symbol = '', tick = 0.01, fee = 0.000
     funnel.sweep++;
     setups.push({ ...e, ...x });
   }
-  let next = 0, order = null, pos = null;
-  const cancel = why => { cancels[why] = (cancels[why] ?? 0) + 1; order = null; };
+  let next = 0, orders = [], pos = null;
+  const count = why => { cancels[why] = (cancels[why] ?? 0) + 1; return false; };
   const close = (b, price, why) => {
     const pnl = net(pos.entry, price, pos.d, fee);
     trades.push({ s: symbol, side: pos.side, setupAt: pos.knownAt, t0: pos.fillAt, t1: b.t, entry: pos.entry, stop: pos.stop, target: pos.target,
@@ -97,35 +98,33 @@ export function simulate(events, bars1m, { symbol = '', tick = 0.01, fee = 0.000
     pos = null;
   };
   for (const b of bars1m) {
-    // setups known by this bar's open
-    while (next < setups.length && setups[next].knownAt <= b.t - MIN) {
-      const s = setups[next++];
-      if (pos) { funnel.busy++; continue; }
-      if (order) cancel('REPLACED');
-      order = { ...s, expiresAt: s.knownAt + waitH * H1 };
-      funnel.order++;
-    }
-    if (order) {
-      const { d, entry, stop, target } = order;
-      if (b.t > order.expiresAt) cancel('EXPIRED');
-      else if (d * (b.o - target) >= 0) cancel('TARGET_BEFORE_FILL');
-      else if (d * (b.o - stop) <= 0) cancel('STOP_BEFORE_FILL');
-      else {
-        const fill = d * ((d === 1 ? b.l : b.h) - entry) <= -tick + eps, touched = d * ((d === 1 ? b.h : b.l) - target) >= 0;
-        if (!fill && touched) cancel('TARGET_BEFORE_FILL');
-        else if (fill) {
-          pos = { ...order, fillAt: b.t, ambiguous: touched }; order = null; funnel.filled++;
-          if (d * ((d === 1 ? b.l : b.h) - stop) <= 0) close(b, stop - d * slipTicks * tick, 'Stop');
-          continue;
-        }
-      }
-    }
+    // an open position first (a limit cannot fill into a position that this bar closes)
     if (pos) {
       const { d, stop, target } = pos;
       if (d * (b.o - stop) <= 0) close(b, b.o - d * slipTicks * tick, 'Stop');
       else if (d * ((d === 1 ? b.l : b.h) - stop) <= 0) close(b, stop - d * slipTicks * tick, 'Stop');
       else if (d * ((d === 1 ? b.h : b.l) - target) >= tick - eps) close(b, target, 'Target');
     }
+    // setups known by this bar's open; each order keeps its own lifetime
+    while (next < setups.length && setups[next].knownAt <= b.t - MIN) {
+      const s = setups[next++];
+      orders.push({ ...s, expiresAt: s.knownAt + waitH * H1 });
+      funnel.order++;
+    }
+    let filledNow = false;
+    orders = orders.filter(o => {
+      const { d, entry, stop, target } = o;
+      if (b.t > o.expiresAt) return count('EXPIRED');
+      if (d * (b.o - target) >= 0) return count('TARGET_BEFORE_FILL');
+      if (d * (b.o - stop) <= 0) return count('STOP_BEFORE_FILL');
+      const fill = d * ((d === 1 ? b.l : b.h) - entry) <= -tick + eps, touched = d * ((d === 1 ? b.h : b.l) - target) >= 0;
+      if (!fill) return touched ? count('TARGET_BEFORE_FILL') : true;
+      if (pos || filledNow) return count('BUSY'); // one position per symbol: Fred pulls the other limit
+      filledNow = true;
+      pos = { ...o, fillAt: b.t, ambiguous: touched }; funnel.filled++;
+      if (d * ((d === 1 ? b.l : b.h) - stop) <= 0) close(b, stop - d * slipTicks * tick, 'Stop');
+      return false;
+    });
   }
-  return { trades, funnel, cancels, open: pos ? 1 : 0, pending: order ? 1 : 0 };
+  return { trades, funnel, cancels, open: pos ? 1 : 0, pending: orders.length };
 }
