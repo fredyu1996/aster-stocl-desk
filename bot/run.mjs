@@ -3,6 +3,7 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { loadMarket } from '../core/aster.mjs';
 import { cycle, nearProposal, normalize, persistable } from '../core/desk.mjs';
+import { fredSymbols } from '../core/fred.mjs';
 import { LEARN_EVERY, fetchLearnSample } from '../core/learn.mjs';
 import { loadNews } from '../core/news.mjs';
 import { loadPosture } from '../core/regime.mjs';
@@ -29,7 +30,7 @@ async function step(prev) {
   // laptop asleep) the cloud takes over. "Hand back to the cloud" (by: 'handback') lets the cloud run at once.
   if (base.lastCycle?.by === 'browser' && now - base.lastCycle.t < 5 * 60_000 && !env.FORCE) return null;
   const ua = base.cfg.secUserAgent || env.SEC_USER_AGENT || '';
-  const market = await loadMarket(base.cfg, held(base), { now, near: nearProposal(base), newsLoader: s => loadNews(s, { userAgent: ua, now }) });
+  const market = await loadMarket(base.cfg, held(base), { now, near: nearProposal(base), extra: fredSymbols(base), newsLoader: s => loadNews(s, { userAgent: ua, now }) });
   // The Reviewer's learning sample (nightly backtest trades) is re-read every 6 h.
   if (!(now - (base.learn?.at ?? 0) < LEARN_EVERY)) market.learn = await fetchLearnSample(env.GITHUB_REPOSITORY || 'fredyu1996/aster-stocl-desk', { now }).catch(e => { console.error('learn sample:', e.message); return null; });
   // Market posture (breadth + uptrend CSVs) changes at most twice a day: refresh hourly.

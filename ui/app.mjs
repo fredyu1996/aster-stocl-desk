@@ -5,6 +5,7 @@ import { store, update } from '../core/github.mjs';
 import { PMR_DEFAULT, PMR_PRESETS, Scanner } from '../core/pmr.mjs';
 import { coach, digest, weeks } from '../core/digest.mjs';
 import { filterReport } from '../core/postmortem.mjs';
+import { fredSummary, fredSymbols } from '../core/fred.mjs';
 import { loadPosture } from '../core/regime.mjs';
 import { features, learn, ruleKey, ruleLabel } from '../core/reviewer.mjs';
 import { C, ago, drawCandles, fmt, hhmm, money, pct, tradeOverlay } from './charts.mjs';
@@ -144,7 +145,7 @@ async function refresh() {
     let market;
     try {
       // News is loaded by the cloud runner only: Yahoo and SEC send no CORS headers, so a browser cannot read them.
-      market = await loadMarket(state.cfg, held(state), { cache, near: nearProposal(state) });
+      market = await loadMarket(state.cfg, held(state), { cache, near: nearProposal(state), extra: fredSymbols(state) });
       cache.specs = market.universe.specs;
       if (!(market.t - (state.learn?.at ?? 0) < LEARN_EVERY) && !(market.t - (cache.learnAt ?? 0) < 30 * 60_000)) {
         cache.learnAt = market.t;
