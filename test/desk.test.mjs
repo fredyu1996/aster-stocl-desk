@@ -4,7 +4,7 @@ import { autoLearn } from '../core/learn.mjs';
 import { DEFAULT_CFG, applyPmrPreset, choosePicks, cycle, forceDecision, freshState, normalize, overridable, persistable } from '../core/desk.mjs';
 import { PMR_PRESETS } from '../core/pmr.mjs';
 import { MIN, Scanner } from '../core/pmr.mjs';
-import { economics, features, latestMss, learn, markCheck, preTrade } from '../core/reviewer.mjs';
+import { economics, features, fibLevel, latestMss, learn, markCheck, preTrade } from '../core/reviewer.mjs';
 import { chartBars, pickUniverse } from '../core/aster.mjs';
 import { coach, digest, weekOf } from '../core/digest.mjs';
 import { classifyTrade, filterReport, simulatePlan } from '../core/postmortem.mjs';
@@ -447,13 +447,19 @@ test('PMR presets: fresh and older accounts move to loose-1.5R-hold once; Fred\'
   assert.equal(applyPmrPreset({ pmrPreset: 'v1.4' }, 'nope').pmrPreset, 'v1.4');
 });
 
-test('Fred\'s own SL / target marks are recorded on the plan (latest before the signal), never a veto', () => {
+test('Fred\'s own entry / SL / target marks are recorded on the plan (latest before the signal), never a veto', () => {
   const marks = [{ id: 'a', type: 'sl', t1: T0 - 30 * MIN, p1: 98.5, at: 1 }, { id: 'b', type: 'sl', t1: T0 - 20 * MIN, p1: 98.8, at: 2 },
-    { id: 'c', type: 'tp', t1: T0 - 20 * MIN, p1: 103, at: 3 }, { id: 'd', type: 'tp', t1: T0 + 5 * MIN, p1: 110, at: 4 }];
+    { id: 'c', type: 'tp', t1: T0 - 20 * MIN, p1: 103, at: 3 }, { id: 'd', type: 'tp', t1: T0 + 5 * MIN, p1: 110, at: 4 }, { id: 'e', type: 'en', t1: T0 - 10 * MIN, p1: 100.2, at: 5 }];
   const mk = markCheck(plan(), marks);
   assert.equal(mk.veto, null);
   assert.equal(mk.summary.sl, 98.8);
   assert.equal(mk.summary.tp, 103);   // the target drawn after the signal does not count
+  assert.equal(mk.summary.en, 100.2);
+  // Fib A 98 -> B 102 drawn before the signal: entry 100 sits at the 0.5 retracement; one that ends after the signal does not count
+  const fib = markCheck(plan(), [{ id: 'f', type: 'fib', t1: T0 - 60 * MIN, t2: T0 - 20 * MIN, p1: 98, p2: 102, at: 1 }, { id: 'g', type: 'fib', t1: T0 - 60 * MIN, t2: T0 + 5 * MIN, p1: 90, p2: 110, at: 2 }]);
+  assert.deepEqual(fib.summary.fib, { a: 98, b: 102, ret: 0.5 });
+  assert.equal(fib.veto, null);
+  assert.equal(fibLevel({ p1: 98, p2: 102 }, 0.618), 102 - 4 * 0.618);
 });
 
 test('a proposal Fred rejects on the picks wall is its own postmortem filter', () => {

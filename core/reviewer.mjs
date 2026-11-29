@@ -45,6 +45,10 @@ export const VALUE_ZH = { pass: '會批', netrr: '會因 R:R 拒絕', rule: '會
 // Veto: his latest MSS points the other way, or the entry sits inside one of his opposite-direction FVG / OB zones.
 // Confluence (recorded, not required): one of his same-direction FVG / OB zones overlaps the 15m POI or the 5m entry FVG.
 const sideOf = d => d === 1 ? 'bull' : 'bear';
+// Fred's Fibonacci tool (2026-11-29: 「只標記 0.618, 0.5, 0.79」): a drag from swing A (p1) to swing B (p2); a retracement
+// level r sits at B − (B − A) × r.
+export const FIB = [0.5, 0.618, 0.79];
+export const fibLevel = (m, r) => m.p2 - (m.p2 - m.p1) * r;
 const hand = (marks, at) => (Array.isArray(marks) ? marks : []).filter(m => m && !m.auto && Number.isFinite(m.t1) && m.t1 <= at);
 export function latestMss(marks, at = Infinity) {
   return hand(marks, at).filter(m => m.type === 'mss' && (m.dir === 'bull' || m.dir === 'bear'))
@@ -59,7 +63,11 @@ export function markCheck(plan, marks) {
   const withIds = zones.filter(m => m.dir === side && ranges.some(r => zone(m).lo <= r.hi && zone(m).hi >= r.lo)).map(m => m.id);
   // Fred's own SL / target (latest of each before the signal): recorded for review, never used for the trade.
   const level = type => mine.filter(m => m.type === type && Number.isFinite(m.p1)).sort((a, b) => (a.at ?? a.t1) - (b.at ?? b.t1)).at(-1)?.p1 ?? null;
-  const summary = { confluence: withIds.length > 0, with: withIds, mss: mss?.dir ?? null, count: mine.length, sl: level('sl'), tp: level('tp') };
+  // His latest Fibonacci drawn entirely before the signal: where the trader's entry sits as a retracement of that leg (record only).
+  const fm = mine.filter(m => m.type === 'fib' && Number.isFinite(m.p1) && Number.isFinite(m.p2) && m.p1 !== m.p2 && (m.t2 ?? m.t1) <= plan.signalAt)
+    .sort((a, b) => (a.at ?? a.t1) - (b.at ?? b.t1)).at(-1);
+  const fib = fm ? { a: fm.p1, b: fm.p2, ret: Math.round((fm.p2 - plan.entry) / (fm.p2 - fm.p1) * 1000) / 1000 } : null;
+  const summary = { confluence: withIds.length > 0, with: withIds, mss: mss?.dir ?? null, count: mine.length, en: level('en'), sl: level('sl'), tp: level('tp'), fib };
   if (mss && mss.dir !== side) return { veto: `MARK · your ${mss.dir} MSS ${mss.tf ?? ''} @ ${px(mss.p1)} is against this ${side === 'bull' ? 'long' : 'short'}`, against: mss.id, summary };
   const inside = zones.find(m => m.dir !== side && zone(m).lo <= plan.entry && plan.entry <= zone(m).hi);
   if (inside) return { veto: `MARK · entry ${px(plan.entry)} is inside your ${inside.dir} ${inside.type.toUpperCase()} ${inside.tf ?? ''} ${px(zone(inside).lo)}–${px(zone(inside).hi)}`, against: inside.id, summary };
