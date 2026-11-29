@@ -474,6 +474,17 @@ function bucketTable(title, b) {
   const rows = Object.entries(b).sort((x, y) => y[1].total - x[1].total).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${v.total}</td><td>${v.wins}/${v.losses}</td><td>${v.win_rate == null ? '—' : `${Math.round(v.win_rate * 100)}%`}</td><td>${r2(v.r)}</td></tr>`);
   return rows.length ? `<h3>按${title}</h3>${table(['值', 'n', '贏/輸', '勝率', '總 R'], rows)}` : '';
 }
+// Fred's own Entry / SL / Target plans (core/fred.mjs, invariant 14), next to the traders' numbers.
+function fredBlock() {
+  const plans = state.fred?.plans ?? [], f = fredSummary(plans);
+  const rows = plans.slice(-8).reverse().map(p => `<tr><td>${esc(p.symbol.replace('USDT', ''))}</td><td>${zh.side(p.direction)}</td><td>${esc(zh.fredSt(p))}</td>
+    <td>${p.rr.toFixed(1)}（net ${Number.isFinite(p.netRR) ? p.netRR.toFixed(2) : '—'}）</td><td>${p.r == null ? '—' : r2(p.r)}</td></tr>`);
+  return `<h3>你嘅 plan · Entry / SL / Target（紙上記錄）</h3>
+    <p>${f.closed ? `平咗 ${f.closed} 單 · 勝率 ${Math.round(f.winRate * 100)}% · 合共 ${r2(f.totalR)}` : '未有完咗嘅 plan'} · 入咗 ${f.open} · 等入場 ${f.pending}${f.closed && f.closed < 20 ? ' · 樣本太細，未算結論' : ''}</p>
+    ${state.fred?.error ? `<p class="warn">${esc(state.fred.error)}</p>` : ''}
+    ${table(['股票', '方向', '狀態', 'R:R', 'R'], rows)}
+    <p class="muted">喺心水牆畫齊 N / S / T 就算一個 plan。R 同 PMR Trader 一樣計埋手續費同滑價（乾淨 stop ≈ −1R），可以直接比較。只係記錄，唔會落單。</p>`;
+}
 function digestPanel(arg = '') {
   const [acct, wk] = arg.includes('|') ? arg.split('|') : ['pmr', arg];
   const trades = acct === 'smc' ? state.smc?.trades ?? [] : state.trades;
@@ -486,6 +497,7 @@ function digestPanel(arg = '') {
   return `<h2>週報 · ${acct === 'smc' ? 'SMC Trader' : 'PMR Trader'} · ${week ? `${week} 嗰個星期` : '全部'}</h2>
     <p><button data-open="digest:pmr|" class="${acct !== 'smc' ? 'on' : ''}">PMR Trader</button> <button data-open="digest:smc|" class="${acct === 'smc' ? 'on' : ''}">SMC Trader</button></p>
     <p>${ws.slice(0, 6).map(w => `<button data-open="digest:${acct}|${w}" class="${w === week ? 'on' : ''}">${w}</button>`).join(' ')} <button data-open="digest:${acct}|all" class="${!week ? 'on' : ''}">全部</button></p>
+    ${fredBlock()}
     ${d.trades ? `<div class="stats"><div><small>交易</small><b>${d.trades}</b></div><div><small>勝率</small><b>${Math.round(d.winRate * 100)}%</b></div>
       <div><small>期望值</small><b>${money0(d.expectancy)}</b></div><div><small>Profit factor</small><b>${d.profitFactor == null ? '冇蝕單' : d.profitFactor.toFixed(2)}</b></div>
       <div><small>合共</small><b class="${d.totalPnl >= 0 ? 'up' : 'down'}">${money0(d.totalPnl)} · ${r2(d.totalR)}</b></div><div><small>平均 R ± sd</small><b>${r2(d.avgR)} ± ${d.rStdev?.toFixed(2) ?? '—'}</b></div>
