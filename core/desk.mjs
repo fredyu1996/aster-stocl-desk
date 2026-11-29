@@ -5,6 +5,7 @@ import { postmortem } from './postmortem.mjs';
 import { autoLearn, learnSummary, learningRows } from './learn.mjs';
 import { newsTag } from './news.mjs';
 import { timeMachine } from './timemachine.mjs';
+import { trackFred } from './fred.mjs';
 import { grade, learn, markCheck, preTrade, ruleKey, sizeFor, timeExitMs } from './reviewer.mjs';
 
 export const START = 1000;
@@ -51,7 +52,7 @@ export function freshState() {
   return { v: 1, cfg: { ...DEFAULT_CFG, collect: { ...DEFAULT_CFG.collect } }, acct: { start: START, balance: START, equity: START, peak: START, maxDD: 0 },
     seen: {}, orders: [], positions: [], trades: [], decisions: [], events: [], intel: [], reviews: {},
     rules: { active: [], decided: {}, proposals: [], log: [] }, learn: null, scan: [], board: [], cloud: null, lastCycle: null,
-    picks: [], pins: [], skips: [], marks: {}, market: null };
+    picks: [], pins: [], skips: [], marks: {}, market: null, fred: { plans: [] } };
 }
 
 export function normalize(state) {
@@ -69,6 +70,7 @@ export function normalize(state) {
   s.rules = Object.assign({ active: [], decided: {}, proposals: [], log: [] }, state?.rules ?? {});
   for (const k of ['picks', 'pins', 'skips']) if (!Array.isArray(s[k])) s[k] = [];
   if (!s.marks || typeof s.marks !== 'object' || Array.isArray(s.marks)) s.marks = {};
+  if (!s.fred || typeof s.fred !== 'object' || !Array.isArray(s.fred.plans)) s.fred = { plans: [] };
   if (s.smc && typeof s.smc === 'object') for (const k of ['trades', 'decisions']) if (!Array.isArray(s.smc[k])) s.smc[k] = [];
   return s;
 }
@@ -223,6 +225,8 @@ export function cycle(input, market, { now = market.t, by = 'cloud', makeScanner
   }
 
   postmortem(state, { bars, scanners, cfg, now });
+  // Fred's own Entry / SL / Target plans (core/fred.mjs, invariant 14): record only, after the traders, never throws.
+  trackFred(state, bars, { now, cfg });
 
   const equity = equityOf(state);
   Object.assign(state.acct, { equity, peak: Math.max(state.acct.peak, equity) });
