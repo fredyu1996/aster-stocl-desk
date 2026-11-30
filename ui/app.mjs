@@ -32,7 +32,7 @@ if (typeof sync.on !== 'boolean') sync.on = !!sync.token;
 if (!sync.dev) sync.dev = Math.random().toString(36).slice(2, 10);
 if (!sync.name) sync.name = device();
 LS.set('asd_sync', sync);
-let scanMap = {};
+let scanMap = {}, fredMap = {}; // fredMap: 1h bars for Fred's plan symbols (review wall)
 // role: off | connecting | trading | viewing | error. lock = the shared lastCycle (who traded last).
 let status = { feed: '連接緊', note: '', source: '本機 paper', at: 0, role: sync.on ? 'connecting' : 'off', err: '', lock: null, takeover: false };
 let cloudRuns = { at: 0, runs: null, err: '' };
@@ -45,7 +45,7 @@ const st = () => sync.on && sync.token ? store({ token: sync.token, repo: sync.r
 const world = createWorld($('#scene'), {
   onPick(id, uv) {
     if (id === 'board') { openWall(world.boardAt(uv)); return; }
-    if (id === 'reviews') { const t = world.reviewAt(uv); open(t ? `review:${t}` : 'reviewer', 'reviews'); return; }
+    if (id === 'reviews') { const t = world.reviewAt(uv); if (t?.startsWith('fred:')) { openWall(t.slice(5)); return; } open(t ? `review:${t}` : 'reviewer', 'reviews'); return; }
     if (id === 'positions') { open(world.positionsAt(uv) ?? 'trader', 'positions'); return; }
     const to = { positions: 'trader', rules: 'reviewer' }[id];
     open(to ?? id, to ? id : undefined);
@@ -60,7 +60,7 @@ const wall = createChartWall($('#chartwall'), {
     state.marks = { ...state.marks, [sym]: list };
     pendingMarks[sym] = list;
     clearTimeout(marksTimer); marksTimer = setTimeout(flushMarks, sync.token ? 1500 : 250);
-    world.update({ state, scanMap, source: status.source, ruleLabel });
+    world.update({ state, scanMap, fredMap, source: status.source, ruleLabel });
   },
   togglePick(sym, kind) {
     const [list, other] = kind === 'pin' ? ['pins', 'skips'] : ['skips', 'pins'];
@@ -117,7 +117,7 @@ function openWall(sym) {
 }
 
 function render() {
-  const view = { state, scanMap, source: status.source, ruleLabel };
+  const view = { state, scanMap, fredMap, source: status.source, ruleLabel };
   world.update(view);
   wall.update();
   const a = state.acct;
@@ -162,6 +162,8 @@ async function refresh() {
       const sc = new Scanner(sym, market.bars[sym] ?? [], { tickSize: market.universe.specs[sym]?.tickSize, params: state.cfg.pmr });
       return [sym, { ...sc.summary(), price: sc.last?.c, h1: sc.history[60].slice(-48), m15: sc.history[15].slice(-64), m5: sc.history[5].slice(-72) }];
     }));
+    fredMap = Object.fromEntries(fredSymbols(state).filter(sym => market.bars[sym]?.length).map(sym => [sym, scanMap[sym]?.h1 ??
+      new Scanner(sym, market.bars[sym], { tickSize: market.universe.specs[sym]?.tickSize, params: state.cfg.pmr }).history[60].slice(-60)]));
     const core = await smcCore(market.info).catch(e => { status.note = `SMC Trader: ${e.message}`; return null; });
     const store_ = st();
     if (!store_) {

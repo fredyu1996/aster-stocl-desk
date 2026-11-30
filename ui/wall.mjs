@@ -30,7 +30,7 @@ const HINT = {
 const DRAG = new Set(['fvg', 'ob', 'mss', 'fib']), TAGS = new Set(['HH', 'HL', 'LH', 'LL']), LEVELS = new Set(['en', 'sl', 'tp']);
 const AX = 70, BX = 22, MAX_BARS = 4000, MAX_MARKS = 120;
 const UP = C.up, DOWN = C.down, LIQ = '#fbbf24';
-const WHY = { held: '持倉中', pinned: '★ 你 pin 咗', smc: 'SMC setup', setup: 'PMR setup', volume: '成交額' };
+const WHY = { fred: '你嘅 plan', held: '持倉中', pinned: '★ 你 pin 咗', smc: 'SMC setup', setup: 'PMR setup', volume: '成交額' };
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const rgba = (hex, a) => `rgba(${parseInt(hex.slice(1, 3), 16)},${parseInt(hex.slice(3, 5), 16)},${parseInt(hex.slice(5, 7), 16)},${a})`;
@@ -502,6 +502,10 @@ export function createChartWall(root, api) {
   const grid = $('.cw-grid'), rail = $('.cw-rail'), hintEl = $('.cw-hint');
 
   const picks = () => api.state().picks ?? [];
+  // Tiles = the picks plus symbols with an open Fred plan (core/fred.mjs), so the review wall can open them. Display only: not a pick.
+  const tiles = () => { const P = picks(), have = new Set(P.map(p => p.symbol));
+    return P.concat([...new Set((api.state().fred?.plans ?? []).filter(p => (p.status === 'pending' || p.status === 'filled') && !have.has(p.symbol)).map(p => p.symbol))]
+      .map(symbol => ({ symbol, why: 'fred' }))); };
   const marksOf = sym => api.state().marks?.[sym] ?? [];
   const hint = msg => { clearTimeout(hintT); hintEl.textContent = msg; hintT = setTimeout(() => { hintEl.textContent = HINT[tool]; }, 5000); };
 
@@ -525,7 +529,7 @@ export function createChartWall(root, api) {
   function redraw(sym) { if (sym) charts[sym]?.draw(); else for (const c of Object.values(charts)) c.draw(); headers(); }
 
   function traderNote(sym) {
-    const st = api.state(), s = api.scan()[sym] ?? picks().find(p => p.symbol === sym);
+    const st = api.state(), s = api.scan()[sym] ?? tiles().find(p => p.symbol === sym);
     const pos = st.positions.find(x => x.symbol === sym), ord = st.orders.find(x => x.symbol === sym), sp = st.smc?.acct?.pos?.[sym];
     if (sp) return [`SMC Trader 持倉 ${sp.side === 'L' ? 'long' : 'short'} @ ${fmt(sp.entry)} · SL ${fmt(sp.stop)}`, 'up'];
     if (pos) return [`Trader 持倉 ${pos.direction === 1 ? 'long' : 'short'} @ ${fmt(pos.entry)}`, 'up'];
@@ -548,7 +552,7 @@ export function createChartWall(root, api) {
       <div class="cw-fig"><canvas aria-label="${esc(short(sym))} chart"></canvas><div class="cw-hud"></div></div></article>`;
   }
   function build() {
-    const syms = picks().map(p => p.symbol), key = syms.join(',');
+    const syms = tiles().map(p => p.symbol), key = syms.join(',');
     if (key !== built) {
       built = key;
       for (const k of Object.keys(charts)) { charts[k].ro.disconnect(); delete charts[k]; }
@@ -561,7 +565,7 @@ export function createChartWall(root, api) {
   }
   function headers() {
     const st = api.state(), scan = api.scan(), board = new Map((st.board ?? []).map(r => [r.symbol, r]));
-    for (const p of picks()) {
+    for (const p of tiles()) {
       const el = grid.querySelector(`.cw-tile[data-sym="${CSS.escape(p.symbol)}"]`);
       if (!el) continue;
       const s = scan[p.symbol], bars = charts[p.symbol]?.bars, price = bars?.at(-1)?.c ?? s?.price ?? p.price, chg = board.get(p.symbol)?.change;
