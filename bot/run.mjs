@@ -5,6 +5,7 @@ import { loadMarket } from '../core/aster.mjs';
 import { cycle, nearProposal, normalize, persistable } from '../core/desk.mjs';
 import { fredSymbols } from '../core/fred.mjs';
 import { LEARN_EVERY, fetchLearnSample } from '../core/learn.mjs';
+import { analyzePast, applyMiss, pickPast } from '../core/miss.mjs';
 import { loadNews } from '../core/news.mjs';
 import { loadPosture } from '../core/regime.mjs';
 import { smcCore, withSmc } from '../core/smc.mjs';
@@ -37,6 +38,9 @@ async function step(prev) {
   if (!(now - (base.market?.at ?? 0) < 60 * 60_000)) market.posture = await loadPosture({ at: now }).catch(e => ({ at: now, errors: [e.message] }));
   const core = await smcCore(market.info).catch(e => { console.error('SMC core:', e.message); return null; });
   const next = withSmc(cycle(base, market, { now, by: 'cloud' }), market, core, { now });
+  // One of Fred's Past setups per cycle gets its miss report (record only; analyzePast never rejects).
+  const ps = pickPast(base, now);
+  if (ps) applyMiss(next, ps.id, await analyzePast(base, ps, { now, exInfo: market.info }));
   next.cloud = summary(next, Date.now() - now);
   return persistable(next);
 }

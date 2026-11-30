@@ -52,7 +52,7 @@ export function freshState() {
   return { v: 1, cfg: { ...DEFAULT_CFG, collect: { ...DEFAULT_CFG.collect } }, acct: { start: START, balance: START, equity: START, peak: START, maxDD: 0 },
     seen: {}, orders: [], positions: [], trades: [], decisions: [], events: [], intel: [], reviews: {},
     rules: { active: [], decided: {}, proposals: [], log: [] }, learn: null, scan: [], board: [], cloud: null, lastCycle: null,
-    picks: [], pins: [], skips: [], marks: {}, market: null, fred: { plans: [] } };
+    picks: [], pins: [], skips: [], marks: {}, market: null, fred: { plans: [], past: [] } };
 }
 
 export function normalize(state) {
@@ -70,7 +70,8 @@ export function normalize(state) {
   s.rules = Object.assign({ active: [], decided: {}, proposals: [], log: [] }, state?.rules ?? {});
   for (const k of ['picks', 'pins', 'skips']) if (!Array.isArray(s[k])) s[k] = [];
   if (!s.marks || typeof s.marks !== 'object' || Array.isArray(s.marks)) s.marks = {};
-  if (!s.fred || typeof s.fred !== 'object' || !Array.isArray(s.fred.plans)) s.fred = { plans: [] };
+  if (!s.fred || typeof s.fred !== 'object' || !Array.isArray(s.fred.plans)) s.fred = { plans: [], past: [] };
+  if (!Array.isArray(s.fred.past)) s.fred.past = [];
   if (s.smc && typeof s.smc === 'object') for (const k of ['trades', 'decisions']) if (!Array.isArray(s.smc[k])) s.smc[k] = [];
   return s;
 }

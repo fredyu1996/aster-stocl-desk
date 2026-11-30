@@ -42,7 +42,19 @@ export const EVENT = { OVERRIDDEN: '你照做咗', COLLECT: '收集模式照做'
 export const evt = s => EVENT[s] ?? String(s ?? '').replace(/^GRADE /, '評分 ');
 // Fred's own plans (core/fred.mjs): status codes and why a pending plan was cancelled.
 export const FRED_STATUS = { pending: '等入場', filled: '入咗', won: '中 target', lost: '中 stop', cancelled: '取消' };
-export const fredSt = p => `${FRED_STATUS[p.status] ?? p.status}${p.status === 'cancelled' ? (p.reason === 'replaced' ? '（你改咗）' : '（你擦咗）') : ''}`;
+export const fredSt = p => p.status === 'cancelled' && p.reason === 'past' ? '取消（存咗做 Past）'
+  : `${FRED_STATUS[p.status] ?? p.status}${p.status === 'cancelled' ? (p.reason === 'replaced' ? '（你改咗）' : '（你擦咗）') : ''}`;
+// Past setups (core/miss.mjs): why each agent missed the setup. Codes of PMR_VERDICT plus the ones pmrVerdict / smcMiss add.
+export const MISS = { NO_1H_BREAKOUT: '冇 1H breakout', OPPOSITE_SIDE: '1H 方向相反', WAIT_POI: '等 POI', NO_POI: '搵唔到 POI', WAIT_RETEST: '等 retest',
+  RETEST_TIMEOUT: 'retest 逾時', WAIT_MSS: '等 MSS', MSS_TIMEOUT: 'MSS 逾時', NO_FVG: '冇 FVG', WAIT_ENTRY: '等入場', WINDOW_PASSED: '入場窗口過咗',
+  SETUP_CANCELLED: 'Setup 取消咗', INVALID_PLAN: 'Plan 無效', WOULD_ENTER: '會入', NO_CANDIDATE: '冇候選' };
+// A PMR / SMC verdict: table label, Reviewer decline (REVIEWER_<reason>), or as is (SMC skip text, raw status code).
+export const missV = c => MISS[c] ?? (String(c).startsWith('REVIEWER_') ? `Reviewer 拒絕：${rsn(String(c).slice(9))}` : String(c ?? '—'));
+// miss.hind → 「+1.50R」 / 「中 stop」 / 「未入到價」 / 「入咗，未有結果」 (older reports without filled: 「未有結果」);
+// miss.live strings → Cantonese.
+export const hindZh = h => h?.result === 'target' ? (Number.isFinite(h.r) ? `${h.r >= 0 ? '+' : ''}${h.r.toFixed(2)}R` : '中 target') : h?.result === 'stop' ? '中 stop'
+  : h?.filled === false ? '未入到價' : h?.filled ? '入咗，未有結果' : '未有結果';
+export const liveZh = s => { const m = /^(\w+): (.*)$/s.exec(s ?? ''); return s === 'entered' ? '入咗' : m ? `${dec(m[1][0].toUpperCase() + m[1].slice(1))}：${rsn(m[2])}` : '冇紀錄'; };
 export const side = d => (d === 1 || d === 'L' ? 'Long' : 'Short');
 
 export const REC = { NEW_ENTRY_ALLOWED: '可以開新倉', REDUCE_ONLY: '只減唔加', CASH_PRIORITY: '現金優先' };

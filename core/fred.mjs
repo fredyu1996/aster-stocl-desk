@@ -5,6 +5,10 @@ import { MIN } from './pmr.mjs';
 import { economics } from './reviewer.mjs';
 
 export const FRED_MAX = 200;
+export const PAST_MAX = 100;
+// The Past setups the review wall charts (newest by savedAt): ui/scene.mjs, the Picks wall tiles and their bar loads share this pick.
+export const FRED_CHARTS = 2;
+export const shownPast = state => [...(state?.fred?.past ?? [])].sort((a, b) => b.savedAt - a.savedAt).slice(0, FRED_CHARTS);
 const fix = n => Math.round(n * 1e6) / 1e6;
 // Latest mark of a type by draw time; ties keep array order (the wall draws the last one).
 const latest = (list, type) => list.filter(m => m && m.type === type && Number.isFinite(m.p1)).sort((a, b) => (a.at ?? 0) - (b.at ?? 0)).at(-1);
@@ -31,7 +35,7 @@ function close(p, b, level, reason, cfg) {
     r: fix((d * (exit - p.fill) - (p.fill + exit) * cfg.fee) / p.riskUnit) });
 }
 
-function walk(p, bars, cfg, now) {
+export function walkPlan(p, bars, cfg, now) {
   for (const b of bars) {
     if (b.t <= p.checkedTo || b.t > now) continue;
     p.checkedTo = b.t;
@@ -61,7 +65,7 @@ export function trackFred(state, bars, { now, cfg = state.cfg } = {}) {
     }
     const known = new Set(fred.plans.map(p => p.id));
     for (const p of Object.values(current)) if (!known.has(p.id)) fred.plans.push(p);
-    for (const p of fred.plans) if (p.status === 'pending' || p.status === 'filled') walk(p, bars[p.symbol] ?? [], cfg, now);
+    for (const p of fred.plans) if (p.status === 'pending' || p.status === 'filled') walkPlan(p, bars[p.symbol] ?? [], cfg, now);
     fred.plans = fred.plans.slice(-FRED_MAX);
     delete fred.error;
   } catch (e) { (state.fred ??= { plans: [] }).error = String(e?.message ?? e); }
@@ -77,4 +81,27 @@ export function fredSummary(plans = []) {
   const wins = closed.filter(p => p.status === 'won').length;
   return { closed: closed.length, wins, winRate: closed.length ? wins / closed.length : null, totalR: fix(closed.reduce((s, p) => s + p.r, 0)),
     open: plans.filter(p => p.status === 'filled').length, pending: plans.filter(p => p.status === 'pending').length };
+}
+
+// Past setups: a plan that already happened. Snapshot it, drop its three marks, never count it in his record or walk it.
+export function savePast(state, symbol, now = Date.now()) {
+  const marks = state.marks?.[symbol] ?? [];
+  const p = planOf(symbol, marks, state.cfg, now);
+  if (!p) return null;
+  const [en, sl, tp] = ['en', 'sl', 'tp'].map(t => latest(marks, t));
+  const fred = state.fred ??= { plans: [], past: [] };
+  for (const q of fred.plans) if (q.id === p.id && q.status !== 'cancelled') Object.assign(q, { status: 'cancelled', reason: 'past', cancelledAt: now });
+  state.marks[symbol] = marks.filter(m => !(m?.id != null && [en.id, sl.id, tp.id].includes(m.id)));
+  // unique per save: after Ctrl+Z on the wall the same mark ids can be saved again
+  const setup = { id: `past-${en.id}-${now}`, kind: 'past', symbol, direction: p.direction, entry: p.entry, stop: p.stop, target: p.target,
+    t1: en.t1, tf: en.tf, rr: p.rr, netRR: p.netRR, riskUnit: p.riskUnit, savedAt: now };
+  fred.past = [...(fred.past ?? []), setup].slice(-PAST_MAX);
+  return setup;
+}
+
+export function deletePast(state, id) {
+  const past = state.fred?.past ?? [];
+  if (!past.some(p => p.id === id)) return false;
+  state.fred.past = past.filter(p => p.id !== id);
+  return true;
 }
