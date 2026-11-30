@@ -26,6 +26,7 @@ const HINT = {
   sl: '我嘅 SL：撳一支 K 線，喺嗰個價畫你嘅 stop（會吸附開收高低）。每隻股只留最新一條。只做紀錄，唔會改 Trader 嘅 SL。',
   tp: '我嘅 Target：撳一支 K 線，喺嗰個價畫你嘅 target。每隻股只留最新一條；有 SL 同 target 就會顯示 R（有你嘅 Entry 就由 Entry 計，冇就由而家價計）。只做紀錄。',
   erase: 'Erase：撳一個你嘅標記刪走佢。Ctrl+Z 復原。',
+  past: '存做 Past setup：已經過咗嘅 setup（畫齊 Entry / SL / Target 先撳得）。存起嚟俾 agents 學點解佢哋冇入，唔計入你嘅戰績。',
 };
 const DRAG = new Set(['fvg', 'ob', 'mss', 'fib']), TAGS = new Set(['HH', 'HL', 'LH', 'LL']), LEVELS = new Set(['en', 'sl', 'tp']);
 const AX = 70, BX = 22, MAX_BARS = 4000, MAX_MARKS = 120;
@@ -488,7 +489,7 @@ export function createChartWall(root, api) {
   root.innerHTML = `
     <div class="cw-top"><h2>心水牆</h2><span class="muted" data-sub></span><button data-close title="Esc">✕ 返去 desk</button></div>
     <div class="cw-tools" role="toolbar" aria-label="畫圖工具">
-      ${TOOLS.map(([k, l, s]) => `<button data-tool="${k}" aria-pressed="false">${l}<kbd>${s}</kbd></button>`).join('')}
+      ${TOOLS.map(([k, l, s]) => `<button data-tool="${k}" aria-pressed="false">${l}<kbd>${s}</kbd></button>${k === 'tp' ? `<button data-past disabled title="${HINT.past}">存做 Past setup</button>` : ''}`).join('')}
       <span class="sep"></span><button data-dir="bull" class="on" aria-pressed="true">Bull<kbd>B</kbd></button><button data-dir="bear" class="bear" aria-pressed="false">Bear</button>
       <span class="sep"></span><button data-do="auto" title="揀咗嗰個 chart 而家睇到嘅範圍">自動 FVG / swings<kbd>A</kbd></button>
       <button data-do="layer" aria-pressed="false" title="PMR 同 SMC Trader 自己畫嘅：1H 形態、15m POI、5m FVG、SMC zone / sweep / 結構位、入場、SL、TP">Trader 畫嘅嘢<kbd>G</kbd></button>
@@ -522,11 +523,14 @@ export function createChartWall(root, api) {
     setActive(sym) {
       active = sym;
       for (const el of grid.querySelectorAll('.cw-tile')) el.classList.toggle('on', el.dataset.sym === sym);
+      pastBtn();
     },
     addMark(sym, m) { commit(sym, [...marksOf(sym).filter(o => !(LEVELS.has(m.type) && o.type === m.type)), { ...m, id: uid(), at: Date.now() }]); },
     removeMark(sym, id) { commit(sym, marksOf(sym).filter(m => m.id !== id)); },
   };
-  function redraw(sym) { if (sym) charts[sym]?.draw(); else for (const c of Object.values(charts)) c.draw(); headers(); }
+  // 存做 Past setup is only live when the active symbol has all three of Fred's level marks.
+  function pastBtn() { $('[data-past]').disabled = !(active && ['en', 'sl', 'tp'].every(t => marksOf(active).some(m => m.type === t))); }
+  function redraw(sym) { if (sym) charts[sym]?.draw(); else for (const c of Object.values(charts)) c.draw(); headers(); pastBtn(); }
 
   function traderNote(sym) {
     const st = api.state(), s = api.scan()[sym] ?? tiles().find(p => p.symbol === sym);
@@ -654,6 +658,7 @@ export function createChartWall(root, api) {
     const tile = b.closest('.cw-tile'), sym = tile?.dataset.sym;
     if (b.hasAttribute('data-close')) return wall.close();
     if (b.dataset.tool) return setTool(b.dataset.tool);
+    if (b.hasAttribute('data-past')) return active && api.savePast(active).then(() => redraw());
     if (b.dataset.dir) return setDir(b.dataset.dir);
     if (b.dataset.do === 'auto') return autoLabel();
     if (b.dataset.do === 'layer') return setLayer(!layerOn);

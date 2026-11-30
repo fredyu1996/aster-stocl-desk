@@ -5,7 +5,7 @@ import { store, update } from '../core/github.mjs';
 import { PMR_DEFAULT, PMR_PRESETS, Scanner } from '../core/pmr.mjs';
 import { coach, digest, weeks } from '../core/digest.mjs';
 import { filterReport } from '../core/postmortem.mjs';
-import { fredSummary, fredSymbols } from '../core/fred.mjs';
+import { fredSummary, fredSymbols, savePast } from '../core/fred.mjs';
 import { analyzePast, applyMiss, pickPast } from '../core/miss.mjs';
 import { loadPosture } from '../core/regime.mjs';
 import { features, learn, ruleKey, ruleLabel } from '../core/reviewer.mjs';
@@ -101,6 +101,13 @@ const wall = createChartWall($('#chartwall'), {
       msg = r.ok ? `${sym.replace(/USDT$/, '')}：已照做，掛咗 limit（qty ${r.size.qty}，風險 $${r.size.riskUSDT.toFixed(2)}，net R:R ${r.size.netRR.toFixed(2)}）。由下一條 1 分鐘 K 開始先會成交。`
         : `${sym.replace(/USDT$/, '')} 做唔到：${zh.rsn(r.why)}`;
     }).then(() => msg || status.note);
+  },
+  // Fred saves a finished setup (2026-11-30): snapshot + remove the three marks, on the fresh copy (core/fred.mjs savePast).
+  async savePast(sym) {
+    await flushMarks();
+    let ok = false;
+    await mutate(n => { ok = !!savePast(n, sym, Date.now()); });
+    if (!ok) { status.note = '要畫齊 Entry / SL / Target，SL 同 Target 喺 Entry 兩邊'; render(); }
   },
   onClose() { render(); },
 });
