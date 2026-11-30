@@ -7,6 +7,7 @@
 // FRED_REJECT and replayed by the postmortem like any other decline.
 // Chart candles come from Aster klines for display only. The scanner and paper fills keep using completed 1m bars.
 import { chartBars } from '../core/aster.mjs';
+import { shownPast } from '../core/fred.mjs';
 import { FIB, fibLevel, latestMss } from '../core/reviewer.mjs';
 import { C, FONT, fmt, pct, statusColor } from './charts.mjs';
 import * as zh from './zh.mjs';
@@ -503,9 +504,11 @@ export function createChartWall(root, api) {
   const grid = $('.cw-grid'), rail = $('.cw-rail'), hintEl = $('.cw-hint');
 
   const picks = () => api.state().picks ?? [];
-  // Tiles = the picks plus symbols with an open Fred plan (core/fred.mjs), so the review wall can open them. Display only: not a pick.
+  // Tiles = the picks plus symbols with an open Fred plan or a charted Past setup (core/fred.mjs), so the review wall can open them.
+  // Display only: not a pick.
   const tiles = () => { const P = picks(), have = new Set(P.map(p => p.symbol));
-    return P.concat([...new Set((api.state().fred?.plans ?? []).filter(p => (p.status === 'pending' || p.status === 'filled') && !have.has(p.symbol)).map(p => p.symbol))]
+    return P.concat([...new Set([...(api.state().fred?.plans ?? []).filter(p => p.status === 'pending' || p.status === 'filled'), ...shownPast(api.state())]
+      .map(p => p.symbol).filter(s => !have.has(s)))]
       .map(symbol => ({ symbol, why: 'fred' }))); };
   const marksOf = sym => api.state().marks?.[sym] ?? [];
   const hint = msg => { clearTimeout(hintT); hintEl.textContent = msg; hintT = setTimeout(() => { hintEl.textContent = HINT[tool]; }, 5000); };
@@ -528,8 +531,8 @@ export function createChartWall(root, api) {
     addMark(sym, m) { commit(sym, [...marksOf(sym).filter(o => !(LEVELS.has(m.type) && o.type === m.type)), { ...m, id: uid(), at: Date.now() }]); },
     removeMark(sym, id) { commit(sym, marksOf(sym).filter(m => m.id !== id)); },
   };
-  // 存做 Past setup is only live when the active symbol has all three of Fred's level marks.
-  function pastBtn() { $('[data-past]').disabled = !(active && ['en', 'sl', 'tp'].every(t => marksOf(active).some(m => m.type === t))); }
+  // 存做 Past setup is only live when the active symbol has all three of Fred's level marks and no save is running.
+  function pastBtn() { $('[data-past]').disabled = !!api.pastBusy?.() || !(active && ['en', 'sl', 'tp'].every(t => marksOf(active).some(m => m.type === t))); }
   function redraw(sym) { if (sym) charts[sym]?.draw(); else for (const c of Object.values(charts)) c.draw(); headers(); pastBtn(); }
 
   function traderNote(sym) {
@@ -658,7 +661,7 @@ export function createChartWall(root, api) {
     const tile = b.closest('.cw-tile'), sym = tile?.dataset.sym;
     if (b.hasAttribute('data-close')) return wall.close();
     if (b.dataset.tool) return setTool(b.dataset.tool);
-    if (b.hasAttribute('data-past')) return active && api.savePast(active).then(() => redraw());
+    if (b.hasAttribute('data-past')) { b.disabled = true; return active && api.savePast(active).then(() => redraw()); }
     if (b.dataset.dir) return setDir(b.dataset.dir);
     if (b.dataset.do === 'auto') return autoLabel();
     if (b.dataset.do === 'layer') return setLayer(!layerOn);

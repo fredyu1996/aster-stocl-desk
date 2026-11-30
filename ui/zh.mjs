@@ -50,8 +50,10 @@ export const MISS = { NO_1H_BREAKOUT: '冇 1H breakout', OPPOSITE_SIDE: '1H 方�
   SETUP_CANCELLED: 'Setup 取消咗', INVALID_PLAN: 'Plan 無效', WOULD_ENTER: '會入', NO_CANDIDATE: '冇候選' };
 // A PMR / SMC verdict: table label, Reviewer decline (REVIEWER_<reason>), or as is (SMC skip text, raw status code).
 export const missV = c => MISS[c] ?? (String(c).startsWith('REVIEWER_') ? `Reviewer 拒絕：${rsn(String(c).slice(9))}` : String(c ?? '—'));
-// miss.hind → 「+1.50R」 / 「中 stop」 / 「未有結果」; miss.live strings → Cantonese.
-export const hindZh = h => h?.result === 'target' ? `${h.r >= 0 ? '+' : ''}${Number(h.r).toFixed(2)}R` : h?.result === 'stop' ? '中 stop' : '未有結果';
+// miss.hind → 「+1.50R」 / 「中 stop」 / 「未入到價」 / 「入咗，未有結果」 (older reports without filled: 「未有結果」);
+// miss.live strings → Cantonese.
+export const hindZh = h => h?.result === 'target' ? (Number.isFinite(h.r) ? `${h.r >= 0 ? '+' : ''}${h.r.toFixed(2)}R` : '中 target') : h?.result === 'stop' ? '中 stop'
+  : h?.filled === false ? '未入到價' : h?.filled ? '入咗，未有結果' : '未有結果';
 export const liveZh = s => { const m = /^(\w+): (.*)$/s.exec(s ?? ''); return s === 'entered' ? '入咗' : m ? `${dec(m[1][0].toUpperCase() + m[1].slice(1))}：${rsn(m[2])}` : '冇紀錄'; };
 export const side = d => (d === 1 || d === 'L' ? 'Long' : 'Short');
 

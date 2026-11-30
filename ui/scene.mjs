@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { C, FONT, drawCandles, fmt, hhmm, marksOverlay, money, pct, statusColor, tradeOverlay } from './charts.mjs';
 import { dec, evt, ex, fredSt, hindZh, missV, pat, rec, rsn, st, zone } from './zh.mjs';
+import { FRED_CHARTS, shownPast } from '../core/fred.mjs';
 
 export const DESKS = [
   { id: 'screener', key: '1', name: 'Screener 篩選', role: '1H 形態 → 15m POI → 5m 入場', color: 0x38bdf8, x: -6, z: -4 },
@@ -340,7 +341,7 @@ export function createWorld(canvas, { onPick }) {
 
   // South wall: the PMR trades to review on the left (REV_COLS × 2 cards); Fred's own paper plans (core/fred.mjs) on the
   // right as 1h charts with E / SL / TP (Fred, 2026-11-30: 覆盤牆分一個位做我嘅 paper trade 嘅 chart). Click a chart → Picks wall.
-  const REV_COLS = 3, REV_W = 1800, FRED_CHARTS = 2;
+  const REV_COLS = 3, REV_W = 1800;
   const fredOrder = { filled: 0, pending: 1, won: 2, lost: 2, cancelled: 3 };
   function drawReviews(view) {
     const { ctx, w, h } = REVIEW, s = view.state;
@@ -366,7 +367,7 @@ export function createWorld(canvas, { onPick }) {
     // Order (Fred 2026-11-30): open Coming plans, then the latest Past setups, then closed plans.
     const sorted = (s.fred?.plans ?? []).map((p, i) => [p, i]).sort((a, b) => (fredOrder[a[0].status] ?? 4) - (fredOrder[b[0].status] ?? 4) || b[1] - a[1]).map(([p]) => p);
     const isOpen = p => p.status === 'filled' || p.status === 'pending';
-    const plans = [...sorted.filter(isOpen), ...[...(s.fred?.past ?? [])].sort((a, b) => b.savedAt - a.savedAt), ...sorted.filter(p => !isOpen(p))].slice(0, FRED_CHARTS);
+    const plans = [...sorted.filter(isOpen), ...shownPast(s), ...sorted.filter(p => !isOpen(p))].slice(0, FRED_CHARTS);
     const fx = REV_W + 20, fw = (w - fx - 14) / FRED_CHARTS;
     ctx.fillStyle = '#1e293b'; ctx.fillRect(REV_W + 2, 110, 4, h - 120);
     ctx.fillStyle = '#c084fc'; ctx.font = `600 30px ${FONT}`; ctx.fillText('我嘅 paper trade · 1h · 撳 chart 去心水牆', fx, 100);

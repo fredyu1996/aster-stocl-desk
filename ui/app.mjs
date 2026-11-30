@@ -5,7 +5,7 @@ import { store, update } from '../core/github.mjs';
 import { PMR_DEFAULT, PMR_PRESETS, Scanner } from '../core/pmr.mjs';
 import { coach, digest, weeks } from '../core/digest.mjs';
 import { filterReport } from '../core/postmortem.mjs';
-import { deletePast, fredSummary, fredSymbols, savePast } from '../core/fred.mjs';
+import { deletePast, fredSummary, fredSymbols, savePast, shownPast } from '../core/fred.mjs';
 import { analyzePast, applyMiss, pickPast } from '../core/miss.mjs';
 import { loadPosture } from '../core/regime.mjs';
 import { features, learn, ruleKey, ruleLabel } from '../core/reviewer.mjs';
@@ -54,7 +54,7 @@ const world = createWorld($('#scene'), {
 });
 
 // Picks wall (north wall, B): interactive charts of the Screener's picks. Fred's marks save to state.marks.
-let pendingMarks = {}, marksTimer = 0;
+let pendingMarks = {}, marksTimer = 0, pastBusy = false;
 const wall = createChartWall($('#chartwall'), {
   state: () => state, scan: () => scanMap,
   setMarks(sym, list) {
@@ -103,12 +103,18 @@ const wall = createChartWall($('#chartwall'), {
     }).then(() => msg || status.note);
   },
   // Fred saves a finished setup (2026-11-30): snapshot + remove the three marks, on the fresh copy (core/fred.mjs savePast).
+  // One save at a time: a double-click would run on marks the first save already removed (spurious 「要畫齊…」).
   async savePast(sym) {
-    await flushMarks();
-    let ok = null; // null = mutate failed before the callback ran: keep its own 儲存失敗 note
-    await mutate(n => { ok = !!savePast(n, sym, Date.now()); });
-    if (ok === false) { status.note = '要畫齊 Entry / SL / Target，SL 同 Target 喺 Entry 兩邊'; render(); }
+    if (pastBusy) return;
+    pastBusy = true;
+    try {
+      await flushMarks();
+      let ok = null; // null = mutate failed before the callback ran: keep its own 儲存失敗 note
+      await mutate(n => { ok = !!savePast(n, sym, Date.now()); });
+      if (ok === false) { status.note = '要畫齊 Entry / SL / Target，SL 同 Target 喺 Entry 兩邊'; render(); }
+    } finally { pastBusy = false; }
   },
+  pastBusy: () => pastBusy,
   onClose() { render(); },
 });
 async function flushMarks() {
@@ -127,7 +133,7 @@ function openWall(sym) {
 // 1h bars around each recent Past setup for its review-wall chart: one attempt per setup id per page load, no retry.
 const pastBars = {}, pastTried = new Set();
 function loadPastBars() {
-  for (const p of (state.fred?.past ?? []).slice(-2)) {
+  for (const p of shownPast(state)) {
     if (pastTried.has(p.id)) continue;
     pastTried.add(p.id);
     asterGet(`/fapi/v1/${state.cfg.pmrSource === 'mark' ? 'markPriceKlines' : 'klines'}`, { symbol: p.symbol, interval: '1h', startTime: p.t1 - 48 * 3600e3, endTime: p.t1 + 24 * 3600e3, limit: 100 })
@@ -516,6 +522,7 @@ function pastBlock() {
   const s = done[0]?.miss.settings ?? { preset: state.cfg.pmrPreset, smcRaw: !!state.cfg.collect?.smc };
   return `<h3>Past setup · agents 點解冇入</h3>
     ${table(['股票', '方向', 'Entry 時間', 'PMR', 'SMC', 'live', '事後', ''], rows)}
+    <p class="muted">重行冇計：心水牆 picks、你嘅標記 veto、當時帳戶、book、funding；SMC 只睇呢一隻</p>
     <p class="muted">用今日嘅規則同 preset 重行（${esc(s.preset)}）；SMC ${s.smcRaw ? 'raw' : '跟 crypto Reviewer'}</p>
     <p>PMR 最常卡：${top(m => m.pmr.verdict)} · SMC 最常卡：${top(m => m.smc.verdict)}${done.length < 10 ? ' · 樣本太細' : ''}</p>`;
 }
@@ -699,7 +706,7 @@ $('#panel').addEventListener('click', e => {
   const sy = e.target.closest('[data-sync]');
   if (sy) return syncAction(sy.dataset.sync);
   const pd = e.target.closest('[data-past-del]');
-  if (pd) return void mutate(n => { deletePast(n, pd.dataset.pastDel); });
+  if (pd) return void (confirm('刪走呢個 Past setup 同佢嘅分析？') && mutate(n => { deletePast(n, pd.dataset.pastDel); }));
   const el = e.target.closest('[data-open],[data-close],[data-rule],[data-reset]');
   if (!el) return;
   if (el.dataset.open === 'wall') return openWall();
