@@ -91,7 +91,8 @@ export async function fetchBars5(symbol, { since = 0, days = 60, now = Date.now(
 
 // near = symbols close to a PMR proposal (core/desk.mjs nearProposal): they also get 60 days of 5m bars (Time Machine) and
 // news (core/news.mjs). Both are record-only inputs; a failure leaves them out.
-export async function loadMarket(cfg, held = [], { get = asterGet, now = Date.now(), cache, near = [], newsLoader = null } = {}) {
+// extra = symbols with an open Fred plan (core/fred.mjs): PMR-source bars only, never added to the traders' watch list.
+export async function loadMarket(cfg, held = [], { get = asterGet, now = Date.now(), cache, near = [], newsLoader = null, extra = [] } = {}) {
   const [info, tickers, books, premium] = await Promise.all([
     cache?.info && now - cache.infoAt < 3600_000 ? cache.info : get('/fapi/v1/exchangeInfo'),
     get('/fapi/v1/ticker/24hr'), get('/fapi/v1/ticker/bookTicker'), get('/fapi/v1/premiumIndex'),
@@ -102,7 +103,9 @@ export async function loadMarket(cfg, held = [], { get = asterGet, now = Date.no
   const pmrSource = cfg.pmrSource === 'mark' ? 'mark' : 'trade', smcSource = cfg.smcSource === 'mark' ? 'mark' : 'trade';
   const sources = [...new Set([pmrSource, smcSource, 'trade'])];
   const barsBy = Object.fromEntries(sources.map(s => [s, {}]));
-  const queue = sources.flatMap(source => universe.watch.map(symbol => [source, symbol]));
+  const stocks = new Set(info.symbols.filter(isStock).map(s => s.symbol));
+  const queue = sources.flatMap(source => universe.watch.map(symbol => [source, symbol]))
+    .concat([...new Set(extra)].filter(s => stocks.has(s) && !universe.watch.includes(s)).map(symbol => [pmrSource, symbol]));
   const worker = async () => {
     for (let job; (job = queue.shift());) {
       const [source, symbol] = job;

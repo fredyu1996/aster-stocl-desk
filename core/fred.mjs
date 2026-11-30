@@ -1,0 +1,80 @@
+// Fred's own trade plans (2026-11-29: 「我想agents 可以學我trading 既思路」, step one = measure his plans). A symbol's latest
+// hand-drawn Entry / SL / Target marks form one paper plan, walked on the PMR Trader's completed 1m bars (t = close time).
+// Record only (invariant 14): it never places an order and never touches either trader's state.
+import { MIN } from './pmr.mjs';
+import { economics } from './reviewer.mjs';
+
+export const FRED_MAX = 200;
+const fix = n => Math.round(n * 1e6) / 1e6;
+// Latest mark of a type by draw time; ties keep array order (the wall draws the last one).
+const latest = (list, type) => list.filter(m => m && m.type === type && Number.isFinite(m.p1)).sort((a, b) => (a.at ?? 0) - (b.at ?? 0)).at(-1);
+
+// The current plan on one symbol, or null when the three marks are not all there or do not form a long / short.
+export function planOf(symbol, marks, cfg, now = Date.now()) {
+  const list = Array.isArray(marks) ? marks : [];
+  const [en, sl, tp] = ['en', 'sl', 'tp'].map(t => latest(list, t));
+  if (!en || !sl || !tp) return null;
+  const d = Math.sign(tp.p1 - en.p1);
+  if (!d || !(d * (en.p1 - sl.p1) > 0)) return null;
+  const e = economics({ entry: en.p1, stop: sl.p1, target: tp.p1, direction: d }, cfg);
+  return { id: `${en.id}-${sl.id}-${tp.id}`, symbol, direction: d, entry: en.p1, stop: sl.p1, target: tp.p1,
+    activeAfter: Math.max(...[en, sl, tp].map(m => m.at ?? now)), createdAt: now,
+    rr: fix(Math.abs(tp.p1 - en.p1) / Math.abs(en.p1 - sl.p1)), netRR: fix(e.netRR), riskUnit: fix(e.riskUnit), status: 'pending', checkedTo: 0 };
+}
+
+// R with the PMR Trader's cost model (fees both sides, slippage on the exit, core/reviewer.mjs economics; no funding:
+// Fred's plans have no funding schedule), so a clean stop is about −1R like invariant 3.
+function close(p, b, level, reason, cfg) {
+  const d = p.direction, at = d === 1 ? (reason === 'stop' ? Math.min(b.o, level) : Math.max(b.o, level)) : (reason === 'stop' ? Math.max(b.o, level) : Math.min(b.o, level));
+  const exit = fix(at * (1 - d * cfg.slip));
+  Object.assign(p, { status: reason === 'stop' ? 'lost' : 'won', exit, exitAt: b.t,
+    r: fix((d * (exit - p.fill) - (p.fill + exit) * cfg.fee) / p.riskUnit) });
+}
+
+function walk(p, bars, cfg, now) {
+  for (const b of bars) {
+    if (b.t <= p.checkedTo || b.t > now) continue;
+    p.checkedTo = b.t;
+    if (b.t - MIN < p.activeAfter) continue; // only bars that opened after he drew the plan
+    const d = p.direction;
+    if (p.status === 'pending') {
+      if (b.l > p.entry || b.h < p.entry) continue;
+      Object.assign(p, { status: 'filled', fill: p.entry, fillAt: b.t, mae: 0, mfe: 0 });
+    }
+    p.mae = fix(Math.min(p.mae, (d === 1 ? b.l - p.fill : p.fill - b.h) / p.riskUnit));
+    p.mfe = fix(Math.max(p.mfe, (d === 1 ? b.h - p.fill : p.fill - b.l) / p.riskUnit));
+    // Stop beats target in the same bar; target cannot fill on the fill bar (invariant 2).
+    if (d === 1 ? b.l <= p.stop : b.h >= p.stop) return close(p, b, p.stop, 'stop', cfg);
+    if (b.t > p.fillAt && (d === 1 ? b.h >= p.target : b.l <= p.target)) return close(p, b, p.target, 'target', cfg);
+  }
+}
+
+// One pass inside the shared cycle. Mutates state.fred only; an error is stored, never thrown into the trader cycle.
+export function trackFred(state, bars, { now, cfg = state.cfg } = {}) {
+  try {
+    const fred = state.fred;
+    const current = Object.fromEntries(Object.entries(state.marks ?? {}).map(([s, m]) => [s, planOf(s, m, cfg, now)]).filter(([, p]) => p));
+    // shortcut: a pending plan is cancelled before its bars are walked this cycle, so a touch in the ≤ 1 cycle before an edit is lost.
+    for (const p of fred.plans) {
+      if (p.status !== 'pending' || current[p.symbol]?.id === p.id) continue;
+      Object.assign(p, { status: 'cancelled', reason: current[p.symbol] ? 'replaced' : 'removed', cancelledAt: now });
+    }
+    const known = new Set(fred.plans.map(p => p.id));
+    for (const p of Object.values(current)) if (!known.has(p.id)) fred.plans.push(p);
+    for (const p of fred.plans) if (p.status === 'pending' || p.status === 'filled') walk(p, bars[p.symbol] ?? [], cfg, now);
+    fred.plans = fred.plans.slice(-FRED_MAX);
+    delete fred.error;
+  } catch (e) { (state.fred ??= { plans: [] }).error = String(e?.message ?? e); }
+}
+
+// Symbols with an open or newly drawn Fred plan: their bars are loaded without adding them to the traders' watch list.
+export const fredSymbols = state => [...new Set([
+  ...(state?.fred?.plans ?? []).filter(p => p.status === 'pending' || p.status === 'filled').map(p => p.symbol),
+  ...Object.entries(state?.marks ?? {}).filter(([s, m]) => planOf(s, m, state.cfg ?? {})).map(([s]) => s)])];
+
+export function fredSummary(plans = []) {
+  const closed = plans.filter(p => p.status === 'won' || p.status === 'lost');
+  const wins = closed.filter(p => p.status === 'won').length;
+  return { closed: closed.length, wins, winRate: closed.length ? wins / closed.length : null, totalR: fix(closed.reduce((s, p) => s + p.r, 0)),
+    open: plans.filter(p => p.status === 'filled').length, pending: plans.filter(p => p.status === 'pending').length };
+}

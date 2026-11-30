@@ -1,0 +1,99 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { cycle, freshState, normalize } from '../core/desk.mjs';
+import { fredSummary, fredSymbols, planOf, trackFred } from '../core/fred.mjs';
+import { MIN } from '../core/pmr.mjs';
+
+const T0 = Date.parse('2026-11-23T15:00:00Z');
+const AT = T0 + 30_000; // drawn half-way through the minute that closes at T0 + 1m
+// Fred's long: entry 100, SL 99, target 102.
+const marks = (en = 100, sl = 99, tp = 102, ids = ['e1', 's1', 't1'], at = AT) => [
+  { type: 'en', t1: T0, p1: en, tf: '1h', id: ids[0], at }, { type: 'sl', t1: T0, p1: sl, tf: '1h', id: ids[1], at },
+  { type: 'tp', t1: T0, p1: tp, tf: '1h', id: ids[2], at }, { type: 'ob', t1: T0, p1: 1, p2: 2, id: 'x', at }];
+// 1m bars closing at T0 + i·MIN, [low, high] per bar, open = previous mid.
+const bars = path => path.map(([l, h], i) => ({ t: T0 + i * MIN, o: (l + h) / 2, h, l, c: (l + h) / 2 }));
+const state = m => { const s = freshState(); s.marks = { NVDAUSDT: m }; return s; };
+const step = (s, path, now = T0 + path.length * MIN) => { trackFred(s, { NVDAUSDT: bars(path) }, { now }); return s; };
+
+test('Fred plan: pending → filled → won, R from the PMR cost model, mae / mfe in R', () => {
+  const s = step(state(marks()), [[100.5, 101], [100.6, 101], [99.9, 100.4], [100.2, 101], [101, 102.1]]);
+  const p = s.fred.plans[0];
+  assert.equal(p.id, 'e1-s1-t1');
+  assert.equal(p.direction, 1);
+  assert.equal(p.rr, 2);
+  assert.ok(p.netRR < 2 && p.netRR > 1.6, `netRR ${p.netRR}`); // fees + slippage, as the PMR Trader's R:R
+  assert.equal(p.status, 'won');
+  assert.equal(p.fillAt, T0 + 2 * MIN);
+  assert.equal(p.exitAt, T0 + 4 * MIN);
+  assert.ok(Math.abs(p.r - p.netRR) < 0.01, `r ${p.r}`); // a clean target = the planned net R:R
+  assert.ok(p.mae < 0 && p.mfe > 1.8, `mae ${p.mae} mfe ${p.mfe}`);
+  assert.deepEqual(fredSummary(s.fred.plans), { closed: 1, wins: 1, winRate: 1, totalR: p.r, open: 0, pending: 0 });
+});
+
+test('Fred plan: stop beats target in one bar; a clean stop is about −1R', () => {
+  const s = step(state(marks()), [[100.5, 101], [100.6, 101], [99.95, 100.5], [98.9, 102.5]]);
+  const p = s.fred.plans[0];
+  assert.equal(p.status, 'lost');
+  assert.ok(Math.abs(p.r + 1) < 0.02, `r ${p.r}`);
+});
+
+test('Fred plan: target cannot fill on the fill bar; stop can', () => {
+  const s = step(state(marks()), [[100.5, 101], [100.6, 101], [99.9, 102.5]]);
+  assert.equal(s.fred.plans[0].status, 'filled');
+  const t = step(state(marks()), [[100.5, 101], [100.6, 101], [98.5, 100.5]]);
+  assert.equal(t.fred.plans[0].status, 'lost');
+});
+
+test('Fred plan: no fill on bars that opened before he drew it', () => {
+  // Bar closing at T0 + 1m opened before AT and traded through 100: ignored.
+  const s = step(state(marks()), [[100.5, 101], [99.5, 100.5], [100.2, 101]]);
+  assert.equal(s.fred.plans[0].status, 'pending');
+  assert.equal(fredSummary(s.fred.plans).pending, 1);
+});
+
+test('Fred plan: a mark replaced or erased before fill cancels it; a filled plan survives an edit', () => {
+  const s = step(state(marks()), [[100.5, 101], [100.6, 101]]);
+  s.marks.NVDAUSDT = marks(100, 98, 102, ['e1', 's2', 't1'], AT + MIN);
+  step(s, [[100.5, 101], [100.6, 101], [100.6, 101], [99.5, 100.6]]);
+  assert.equal(s.fred.plans[0].status, 'cancelled');
+  assert.equal(s.fred.plans[0].reason, 'replaced');
+  assert.equal(s.fred.plans[1].id, 'e1-s2-t1');
+  assert.equal(s.fred.plans[1].status, 'filled');
+  s.marks.NVDAUSDT = [];
+  step(s, [[100.5, 101], [100.6, 101], [100.6, 101], [99.5, 100.6], [101, 102.2]]);
+  assert.equal(s.fred.plans[1].status, 'won');
+  const r = step(state(marks()), [[100.5, 101]]);
+  r.marks.NVDAUSDT = marks().filter(m => m.type !== 'sl');
+  step(r, [[100.5, 101], [99.5, 100.6]]);
+  assert.equal(r.fred.plans[0].status, 'cancelled');
+  assert.equal(r.fred.plans[0].reason, 'removed');
+});
+
+test('Fred plan: invalid or incomplete plans are skipped', () => {
+  assert.equal(planOf('X', marks(100, 101, 102), {}), null); // SL on the target side
+  assert.equal(planOf('X', marks().filter(m => m.type !== 'sl'), {}), null);
+  assert.equal(planOf('X', marks(100, 99, 100), {}), null);
+  const short = planOf('X', marks(50.71, 51.12, 48.44), { fee: 0.0004, slip: 0.0005 });
+  assert.equal(short.direction, -1);
+  const s = step(state(marks(100, 101, 102)), [[99, 101]]);
+  assert.equal(s.fred.plans.length, 0);
+  assert.deepEqual(fredSymbols(state(marks(100, 101, 102))), []);
+  assert.deepEqual(fredSymbols(state(marks())), ['NVDAUSDT']);
+});
+
+test('Fred plans: old state normalizes, an error is stored, the cycle and traders are untouched', () => {
+  const old = normalize({ cfg: {}, acct: { balance: 1000 } });
+  assert.deepEqual(old.fred, { plans: [] });
+  const bad = freshState(); bad.fred.plans = null;
+  trackFred(bad, {}, { now: T0 });
+  assert.match(bad.fred.error, /./);
+  const s0 = state(marks());
+  const mk = s => ({ t: s, universe: { watch: ['NVDAUSDT'], specs: { NVDAUSDT: {} }, board: [] },
+    bars: { NVDAUSDT: bars([[100.5, 101], [100.6, 101], [99.9, 100.4]]) }, book: {}, funding: {} });
+  const fake = (symbol, series) => ({ symbol, proposals: [], events: [], history: { 1: series, 5: [], 15: [], 60: [] }, last: series.at(-1), summary: () => ({ symbol, status: 'WAIT' }) });
+  const now = T0 + 3 * MIN;
+  const a = cycle(s0, mk(now), { now, makeScanner: fake });
+  const b = cycle({ ...s0, marks: {} }, mk(now), { now, makeScanner: fake });
+  assert.equal(a.fred.plans[0].status, 'filled');
+  for (const k of ['orders', 'positions', 'trades', 'decisions', 'acct']) assert.deepEqual(a[k], b[k], k);
+});

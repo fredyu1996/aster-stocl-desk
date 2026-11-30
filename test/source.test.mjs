@@ -39,6 +39,11 @@ test('defaults: PMR on mark, SMC on traded klines; loadMarket loads both and kee
   assert.equal(m.bars.NVDAUSDT.at(-1).c, 200);
   assert.equal(m.smcBars.NVDAUSDT.at(-1).c, 100);
   assert.equal(m.tradeBars, m.smcBars);
+  // Fred's plan symbols get PMR-source bars but stay off the traders' watch list (invariant 14).
+  const f = await loadMarket({ ...DEFAULT_CFG, universe: 0 }, [], { get: fakeGet([]), now: NOW, extra: ['NVDAUSDT', 'NOPEUSDT'] });
+  assert.deepEqual(f.universe.watch, []);
+  assert.equal(f.bars.NVDAUSDT.at(-1).c, 200);
+  assert.equal(f.smcBars.NVDAUSDT, undefined);
   const t = await loadMarket({ ...DEFAULT_CFG, pmrSource: 'trade' }, [], { get: fakeGet([]), now: NOW });
   assert.equal(t.bars, t.tradeBars);
 });

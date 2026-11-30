@@ -40,6 +40,9 @@ export const DECISION = { Approved: '批准', Declined: '拒絕', Entered: '入�
 export const dec = s => DECISION[s] ?? s ?? '';
 export const EVENT = { OVERRIDDEN: '你照做咗', COLLECT: '收集模式照做', REJECTED: '你拒絕咗', LEARNED: '學到規則', RETIRED: '規則退役', CLOSED: '平倉', 'NO FILL': '冇成交', FILLED: '成交', PROPOSAL: 'Proposal', DECLINED: '拒絕', APPROVED: '批准', VOLUME: '成交量', FLOW: '資金流' };
 export const evt = s => EVENT[s] ?? String(s ?? '').replace(/^GRADE /, '評分 ');
+// Fred's own plans (core/fred.mjs): status codes and why a pending plan was cancelled.
+export const FRED_STATUS = { pending: '等入場', filled: '入咗', won: '中 target', lost: '中 stop', cancelled: '取消' };
+export const fredSt = p => `${FRED_STATUS[p.status] ?? p.status}${p.status === 'cancelled' ? (p.reason === 'replaced' ? '（你改咗）' : '（你擦咗）') : ''}`;
 export const side = d => (d === 1 || d === 'L' ? 'Long' : 'Short');
 
 export const REC = { NEW_ENTRY_ALLOWED: '可以開新倉', REDUCE_ONLY: '只減唔加', CASH_PRIORITY: '現金優先' };
