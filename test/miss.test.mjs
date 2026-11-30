@@ -181,7 +181,7 @@ test('analyzePast fetches its own window (older than 100 h) with the given get',
   assert.equal(typeof r.pmr.verdict, 'string');
   assert.equal(typeof r.smc.verdict, 'string');
   assert.ok(['target', 'stop', 'open'].includes(r.hind.result));
-  assert.deepEqual(r.settings, { preset: DEFAULT_CFG.pmrPreset, smcRaw: false });
+  assert.deepEqual(r.settings, { preset: DEFAULT_CFG.pmrPreset, smcRaw: !!DEFAULT_CFG.collect?.smc });
 });
 test('analyzePast never rejects: a 429 becomes miss.error', async () => {
   const get = async () => { throw Object.assign(new Error('HTTP 429'), { status: 429 }); };
