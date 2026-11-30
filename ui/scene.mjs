@@ -2,7 +2,7 @@
 // review wall (south) and the Reviewer's rules + agent comms wall (west).
 import * as THREE from 'three';
 import { C, FONT, drawCandles, fmt, hhmm, marksOverlay, money, pct, statusColor, tradeOverlay } from './charts.mjs';
-import { dec, evt, ex, fredSt, pat, rec, rsn, st, zone } from './zh.mjs';
+import { dec, evt, ex, fredSt, hindZh, missV, pat, rec, rsn, st, zone } from './zh.mjs';
 
 export const DESKS = [
   { id: 'screener', key: '1', name: 'Screener 篩選', role: '1H 形態 → 15m POI → 5m 入場', color: 0x38bdf8, x: -6, z: -4 },
@@ -363,13 +363,28 @@ export function createWorld(canvas, { onPick }) {
     });
     if (!trades.length) { ctx.fillStyle = '#64748b'; ctx.font = `40px ${FONT}`; ctx.fillText('平咗倉嘅單會喺呢度出現，等你評分同覆盤。', 40, h / 2); }
     // Fred's paper plans: open first (filled, then pending), then the latest closed; cancelled only when nothing else.
-    const plans = (s.fred?.plans ?? []).map((p, i) => [p, i]).sort((a, b) => (fredOrder[a[0].status] ?? 4) - (fredOrder[b[0].status] ?? 4) || b[1] - a[1])
-      .map(([p]) => p).slice(0, FRED_CHARTS);
+    // Order (Fred 2026-11-30): open Coming plans, then the latest Past setups, then closed plans.
+    const sorted = (s.fred?.plans ?? []).map((p, i) => [p, i]).sort((a, b) => (fredOrder[a[0].status] ?? 4) - (fredOrder[b[0].status] ?? 4) || b[1] - a[1]).map(([p]) => p);
+    const isOpen = p => p.status === 'filled' || p.status === 'pending';
+    const plans = [...sorted.filter(isOpen), ...[...(s.fred?.past ?? [])].sort((a, b) => b.savedAt - a.savedAt), ...sorted.filter(p => !isOpen(p))].slice(0, FRED_CHARTS);
     const fx = REV_W + 20, fw = (w - fx - 14) / FRED_CHARTS;
     ctx.fillStyle = '#1e293b'; ctx.fillRect(REV_W + 2, 110, 4, h - 120);
     ctx.fillStyle = '#c084fc'; ctx.font = `600 30px ${FONT}`; ctx.fillText('我嘅 paper trade · 1h · 撳 chart 去心水牆', fx, 100);
     plans.forEach((p, i) => {
-      const x = fx + i * fw, bars = view.fredMap?.[p.symbol] ?? view.scanMap[p.symbol]?.h1 ?? [];
+      const x = fx + i * fw;
+      if (p.kind === 'past') {
+        const m = p.miss, ok = m && !m.error, name = `${p.symbol.replace('USDT', '')} ${p.direction === 1 ? 'Long' : 'Short'} · Past`;
+        const ch = h - 128 - 120, tx = x + 8, tw = fw - 32;
+        drawCandles(ctx, { x, y: 116, w: fw - 16, h: ch }, (view.pastBars?.[p.id] ?? []).slice(-60), { font: 26,
+          lines: [{ price: p.entry, color: C.entry, label: 'E', from: p.t1 }, { price: p.stop, color: C.stop, label: 'SL', from: p.t1 }, { price: p.target, color: C.target, label: 'TP', from: p.t1 }],
+          zones: [], marks: [], title: ok ? `${name} · 事後 ${hindZh(m.hind)}` : name });
+        const rows = !m ? ['分析緊…'] : !ok ? ['分析失敗，30 分鐘後再試']
+          : [`PMR：${missV(m.pmr.verdict)}`, `SMC：${missV(m.smc.verdict)}`, ...(m.approx ? ['Entry 價唔喺嗰支 bar 入面，重新放喺啱嗰支 bar 再存'] : [])];
+        ctx.font = `26px ${FONT}`;
+        rows.forEach((t, j) => { ctx.fillStyle = j === 2 ? '#fbbf24' : '#cbd5e1'; ctx.fillText(clip(ctx, t, tw), tx, 116 + ch + 34 + j * 36); });
+        return;
+      }
+      const bars = view.fredMap?.[p.symbol] ?? view.scanMap[p.symbol]?.h1 ?? [];
       const from = p.fillAt ?? p.activeAfter, closed = p.status === 'won' || p.status === 'lost';
       const ov = { lines: [{ price: p.entry, color: C.entry, label: 'E', from }, { price: p.stop, color: C.stop, label: 'SL', from }, { price: p.target, color: C.target, label: 'TP', from }],
         zones: [], marks: [p.fillAt && { t: p.fillAt, price: p.fill, color: C.entry }, p.exitAt && { t: p.exitAt, price: p.exit, color: '#fbbf24' }].filter(Boolean) };

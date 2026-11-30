@@ -1,11 +1,11 @@
-import { isStock, loadMarket } from '../core/aster.mjs';
+import { asterGet, isStock, loadMarket } from '../core/aster.mjs';
 import { applyPmrPreset, choosePicks, cycle, forceDecision, freshState, nearProposal, normalize, overridable, persistable, pickInput } from '../core/desk.mjs';
 import { LEARN_EVERY, fetchLearnSample, learningRows } from '../core/learn.mjs';
 import { store, update } from '../core/github.mjs';
 import { PMR_DEFAULT, PMR_PRESETS, Scanner } from '../core/pmr.mjs';
 import { coach, digest, weeks } from '../core/digest.mjs';
 import { filterReport } from '../core/postmortem.mjs';
-import { fredSummary, fredSymbols, savePast } from '../core/fred.mjs';
+import { deletePast, fredSummary, fredSymbols, savePast } from '../core/fred.mjs';
 import { analyzePast, applyMiss, pickPast } from '../core/miss.mjs';
 import { loadPosture } from '../core/regime.mjs';
 import { features, learn, ruleKey, ruleLabel } from '../core/reviewer.mjs';
@@ -61,7 +61,7 @@ const wall = createChartWall($('#chartwall'), {
     state.marks = { ...state.marks, [sym]: list };
     pendingMarks[sym] = list;
     clearTimeout(marksTimer); marksTimer = setTimeout(flushMarks, sync.token ? 1500 : 250);
-    world.update({ state, scanMap, fredMap, source: status.source, ruleLabel });
+    world.update({ state, scanMap, fredMap, pastBars, source: status.source, ruleLabel });
   },
   togglePick(sym, kind) {
     const [list, other] = kind === 'pin' ? ['pins', 'skips'] : ['skips', 'pins'];
@@ -124,8 +124,19 @@ function openWall(sym) {
   wall.show(sym);
 }
 
+// 1h bars around each recent Past setup for its review-wall chart: one attempt per setup id per page load, no retry.
+const pastBars = {}, pastTried = new Set();
+function loadPastBars() {
+  for (const p of (state.fred?.past ?? []).slice(-2)) {
+    if (pastTried.has(p.id)) continue;
+    pastTried.add(p.id);
+    asterGet(`/fapi/v1/${state.cfg.pmrSource === 'mark' ? 'markPriceKlines' : 'klines'}`, { symbol: p.symbol, interval: '1h', startTime: p.t1 - 48 * 3600e3, endTime: p.t1 + 24 * 3600e3, limit: 100 })
+      .then(rows => { pastBars[p.id] = rows.map(k => ({ t: +k[0], o: +k[1], h: +k[2], l: +k[3], c: +k[4] })).filter(b => b.c > 0); render(); }).catch(() => {});
+  }
+}
 function render() {
-  const view = { state, scanMap, fredMap, source: status.source, ruleLabel };
+  loadPastBars();
+  const view = { state, scanMap, fredMap, pastBars, source: status.source, ruleLabel };
   world.update(view);
   wall.update();
   const a = state.acct;
@@ -490,6 +501,24 @@ function bucketTable(title, b) {
   return rows.length ? `<h3>按${title}</h3>${table(['值', 'n', '贏/輸', '勝率', '總 R'], rows)}` : '';
 }
 // Fred's own Entry / SL / Target plans (core/fred.mjs, invariant 14), next to the traders' numbers.
+// Past setups: why the agents did not take them (core/miss.mjs), with the most common blocker per agent.
+function pastBlock() {
+  const past = [...(state.fred?.past ?? [])].reverse();
+  if (!past.length) return '';
+  const done = past.filter(p => p.miss && !p.miss.error), when = t => `${new Date(t).toLocaleDateString('en-CA')} ${hhmm(t)}`;
+  const top = pick => { const c = {}; for (const p of done) { const v = pick(p.miss); c[v] = (c[v] ?? 0) + 1; } const [v, n] = Object.entries(c).sort((a, b) => b[1] - a[1])[0] ?? []; return v ? `${esc(zh.missV(v))} ${n} / ${done.length}` : '—'; };
+  const rows = past.map(p => { const m = p.miss, ok = m && !m.error, cell = t => `<td>${ok ? esc(t(m)) : ''}</td>`;
+    return `<tr><td>${esc(p.symbol.replace('USDT', ''))}</td><td>${zh.side(p.direction)}</td>
+    <td>${when(ok ? m.T : p.t1)}${ok && m.approx ? '<br><small class="warn">Entry 價唔喺嗰支 bar 入面，重新放喺啱嗰支 bar 再存</small>' : ''}</td>
+    ${ok ? `${cell(x => zh.missV(x.pmr.verdict))}${cell(x => zh.missV(x.smc.verdict))}${cell(x => `PMR ${zh.liveZh(x.live.pmr)} · SMC ${zh.liveZh(x.live.smc)}`)}${cell(x => zh.hindZh(x.hind))}`
+      : `<td colspan="4" class="muted">${m ? '分析失敗，30 分鐘後再試' : '分析緊…'}</td>`}
+    <td><button data-past-del="${esc(p.id)}" title="刪除" aria-label="刪除">✕</button></td></tr>`; });
+  const s = done[0]?.miss.settings ?? { preset: state.cfg.pmrPreset, smcRaw: !!state.cfg.collect?.smc };
+  return `<h3>Past setup · agents 點解冇入</h3>
+    ${table(['股票', '方向', 'Entry 時間', 'PMR', 'SMC', 'live', '事後', ''], rows)}
+    <p class="muted">用今日嘅規則同 preset 重行（${esc(s.preset)}）；SMC ${s.smcRaw ? 'raw' : '跟 crypto Reviewer'}</p>
+    <p>PMR 最常卡：${top(m => m.pmr.verdict)} · SMC 最常卡：${top(m => m.smc.verdict)}${done.length < 10 ? ' · 樣本太細' : ''}</p>`;
+}
 function fredBlock() {
   const plans = state.fred?.plans ?? [], f = fredSummary(plans);
   const rows = plans.slice(-8).reverse().map(p => `<tr><td>${esc(p.symbol.replace('USDT', ''))}</td><td>${zh.side(p.direction)}</td><td>${esc(zh.fredSt(p))}</td>
@@ -498,7 +527,7 @@ function fredBlock() {
     <p>${f.closed ? `平咗 ${f.closed} 單 · 勝率 ${Math.round(f.winRate * 100)}% · 合共 ${r2(f.totalR)}` : '未有完咗嘅 plan'} · 入咗 ${f.open} · 等入場 ${f.pending}${f.closed && f.closed < 20 ? ' · 樣本太細，未算結論' : ''}</p>
     ${state.fred?.error ? `<p class="warn">${esc(state.fred.error)}</p>` : ''}
     ${table(['股票', '方向', '狀態', 'R:R', 'R'], rows)}
-    <p class="muted">喺心水牆畫齊 N / S / T 就算一個 plan。R 同 PMR Trader 一樣計埋手續費同滑價（乾淨 stop ≈ −1R），可以直接比較。只係記錄，唔會落單。</p>`;
+    <p class="muted">喺心水牆畫齊 N / S / T 就算一個 plan。R 同 PMR Trader 一樣計埋手續費同滑價（乾淨 stop ≈ −1R），可以直接比較。只係記錄，唔會落單。</p>${pastBlock()}`;
 }
 function digestPanel(arg = '') {
   const [acct, wk] = arg.includes('|') ? arg.split('|') : ['pmr', arg];
@@ -669,6 +698,8 @@ function settings() {
 $('#panel').addEventListener('click', e => {
   const sy = e.target.closest('[data-sync]');
   if (sy) return syncAction(sy.dataset.sync);
+  const pd = e.target.closest('[data-past-del]');
+  if (pd) return void mutate(n => { deletePast(n, pd.dataset.pastDel); });
   const el = e.target.closest('[data-open],[data-close],[data-rule],[data-reset]');
   if (!el) return;
   if (el.dataset.open === 'wall') return openWall();
