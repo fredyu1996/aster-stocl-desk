@@ -3,7 +3,7 @@ import test from 'node:test';
 import { DEFAULT_CFG } from '../core/desk.mjs';
 import { entryMinute, hindsight, liveCheck, pmrMiss, pmrVerdict, skipKey, smcMiss } from '../core/miss.mjs';
 import { MIN, Scanner } from '../core/pmr.mjs';
-import { makeCore, smcSource, SMC_ADJ, SMC_CFG } from '../core/smc.mjs';
+import { M5, makeCore, smcSource, SMC_ADJ, SMC_CFG } from '../core/smc.mjs';
 
 const H = 60 * MIN, DAY = 24 * H;
 const T0 = Date.parse('2026-11-23T15:00:00Z'); // a 1h bar open, 10:00 New York
@@ -127,9 +127,21 @@ test('smcMiss uses its own core: the live handle keeps its positions', async () 
   // the core's scan rows name the base asset (b), as SM.lastScan builds them; the last 5m step's row is the one read
   const fake = cands => { const steps = []; return { steps, h: { positions: () => [], step: T => { steps.push(T); return { closed: [], scan: { t: T, cands } }; } } }; };
   const skipped = fake([{ b: 'AMD', side: 'L', took: true }, { b: 'NVDA', side: 'S', took: false, skip: 'q 52 < 65: weak' }]);
-  assert.deepEqual(smcMiss(setup(), bars, T0 - 3 * MIN, { h: skipped.h }), { took: false, skip: 'q # < #', side: 'opposite', verdict: 'q # < #' });
+  assert.deepEqual(smcMiss(setup(), bars, T0 - 3 * MIN, { h: skipped.h }), { took: false, skip: 'q # < #', side: 'opposite', verdict: 'q # < #', enteredAt: null });
   assert.deepEqual([skipped.steps.length, skipped.steps[0], skipped.steps.at(-1)], [24, T0 - 2 * H, T0 - 5 * MIN]);
-  assert.deepEqual(smcMiss(setup(), bars, T0 - 3 * MIN, { h: fake([{ b: 'NVDA', side: 'L', took: true }]).h }), { took: true, skip: null, side: 'same', verdict: 'WOULD_ENTER' });
+  assert.deepEqual(smcMiss(setup(), bars, T0 - 3 * MIN, { h: fake([{ b: 'NVDA', side: 'L', took: true }]).h }), { took: true, skip: null, side: 'same', verdict: 'WOULD_ENTER', enteredAt: T0 - 2 * H });
+});
+
+test('smcMiss: an entry at an earlier step is WOULD_ENTER even when the last step says already in a position', () => {
+  const bars = Array.from({ length: 4 * 24 * 60 }, (_, i) => { const c = 100 + Math.sin(i / 7); return { t: T0 - 4 * DAY + (i + 1) * MIN, o: c, h: c + 0.2, l: c - 0.2, c, q: 1000, tb: 600 }; });
+  const k = T0 - H; // the fresh core enters at this step and holds; later rows say 'already in a position'
+  const holding = { pos: [], positions() { return this.pos; }, walk() {},
+    step(T) { if (T === k) this.pos = ['NVDAUSDT']; return { closed: [], scan: { t: T, cands: [{ b: 'NVDA', side: 'L', took: T === k, skip: T > k ? 'already in a position' : 'q 50 < 65' }] } }; } };
+  assert.deepEqual(smcMiss(setup(), bars, T0 - 3 * MIN, { h: holding }), { took: true, skip: null, side: 'same', verdict: 'WOULD_ENTER', enteredAt: k });
+  // entered and stopped out inside the window, then no row at the last step: the closed trade still counts
+  const stopped = { positions: () => [], walk() {},
+    step: T => ({ closed: T === k + 3 * M5 ? [{ s: 'NVDAUSDT', side: 'L', t0: k, R: -1 }] : [], scan: { t: T, cands: [] } }) };
+  assert.deepEqual(smcMiss(setup(), bars, T0 - 3 * MIN, { h: stopped }), { took: true, skip: null, side: 'same', verdict: 'WOULD_ENTER', enteredAt: k });
 });
 
 test('liveCheck reads decisions / trades within ±2 h only', () => {

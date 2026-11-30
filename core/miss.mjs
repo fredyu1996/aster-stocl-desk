@@ -62,13 +62,20 @@ export const skipKey = text => String(text).replace(/\b\d+(\.\d+)?(?![\dmh])/g, 
 // h = a fresh, prepped SMC core handle (never the live smcCore()); steps the last 2 h of 5m closes up to T.
 export function smcMiss(setup, smcBars1m, T, { h }) {
   const s = setup.symbol, D = { [s]: framesFrom1m(smcBars1m.filter(b => b.t <= T)) };
-  let scan = null;
-  for (let t = Math.ceil((T - 2 * H) / M5) * M5; t <= Math.floor(T / M5) * M5; t += M5) scan = runStep(h, D, t, { coins: [s] }).scan;
   // the core's scan rows carry the base asset `b`, not the symbol (vendor/smc-core.js SM.lastScan; smcCycle reads it the same way)
-  const c = scan?.cands?.find(c => `${c.b}USDT` === s);
-  const side = !c ? 'none' : (c.side === 'L' ? 1 : -1) === setup.direction ? 'same' : 'opposite';
-  const skip = c && !c.took && c.skip ? skipKey(c.skip) : null;
-  return { took: !!c?.took, skip, side, verdict: c?.took ? 'WOULD_ENTER' : skip ?? 'NO_CANDIDATE' };
+  const row = scan => scan?.cands?.find(c => `${c.b}USDT` === s);
+  let c = null, entry = null, enteredAt = null;
+  for (let t = Math.ceil((T - 2 * H) / M5) * M5; t <= Math.floor(T / M5) * M5; t += M5) {
+    const r = runStep(h, D, t, { coins: [s] });
+    c = row(r.scan);
+    // an entry at an earlier step shows later as 'already in a position', a cool-down or no row: catch it where it happens
+    const done = r.closed.find(x => x.s === s);
+    if (enteredAt === null && (c?.took || done || h.positions().includes(s))) { entry = c?.took ? c : done ?? null; enteredAt = c?.took ? t : done?.t0 ?? t; }
+  }
+  const at = entry ?? c, side = !at ? 'none' : (at.side === 'L' ? 1 : -1) === setup.direction ? 'same' : 'opposite';
+  if (enteredAt !== null) return { took: true, skip: null, side, verdict: 'WOULD_ENTER', enteredAt };
+  const skip = c && c.skip ? skipKey(c.skip) : null;
+  return { took: false, skip, side, verdict: skip ?? 'NO_CANDIDATE', enteredAt: null };
 }
 
 // What the live traders recorded for the symbol within ±2 h of T (the record, not a replay).
