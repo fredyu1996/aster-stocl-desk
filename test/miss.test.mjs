@@ -180,6 +180,20 @@ test('pickPast: an open 事後 is re-run every 6 h within 7 d of T, after un-ana
   st.fred.past.push(setup({ id: 'new' }));
   assert.equal(pickPast(st, T + 6 * H).id, 'new');
 });
+test('pickPast: a failed refresh backs off 30 min and does not starve the other open setups', () => {
+  const T = T0, ok = id => setup({ id, miss: { at: T, T, hind: { result: 'open' } } });
+  const st = { fred: { past: [ok('a'), ok('b')] } }, now = T + 6 * H;
+  assert.equal(pickPast(st, now).id, 'a');
+  applyMiss(st, 'a', { at: now, error: 'HTTP 429' });
+  assert.equal(st.fred.past[0].miss.refreshFailedAt, now);
+  assert.equal(st.fred.past[0].miss.hind.result, 'open', 'the old report is kept');
+  assert.equal(pickPast(st, now + MIN).id, 'b');
+  applyMiss(st, 'b', { at: now + MIN, T, hind: { result: 'open' } });
+  assert.equal(pickPast(st, now + 30 * MIN - 1), null);
+  assert.equal(pickPast(st, now + 30 * MIN).id, 'a');
+  applyMiss(st, 'a', { at: now + 30 * MIN, T, hind: { result: 'open' } });
+  assert.equal(st.fred.past[0].miss.refreshFailedAt, undefined, 'a good report clears it');
+});
 // Binance-style 1m klines rows from startTime
 const fakeGet = reqs => async (path, { startTime }) => {
   reqs.push(startTime);
@@ -218,7 +232,7 @@ test('applyMiss sets the report only on an existing setup', () => {
   assert.equal(applyMiss(st, 'gone', { at: 2 }), false);
   // a later failed run (browser 429 after the cloud succeeded) keeps the good report; a good one replaces it
   assert.equal(applyMiss(st, 'past-e1', { at: 3, error: 'HTTP 429' }), true);
-  assert.deepEqual(st.fred.past[0].miss, { at: 1 });
+  assert.deepEqual(st.fred.past[0].miss, { at: 1, refreshFailedAt: 3 });
   applyMiss(st, 'past-e1', { at: 4, T: 5 });
   assert.deepEqual(st.fred.past[0].miss, { at: 4, T: 5 });
 });

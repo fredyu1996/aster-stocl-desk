@@ -94,11 +94,13 @@ export function liveCheck(state, setup, T) {
 
 const RETRY = 30 * MIN, REFRESH = 6 * H, NO_SPEC = { tickSize: 0.01, stepSize: 0.001, minQty: 0, minNotional: 5 };
 // The Past setup to analyse this cycle, in order: the oldest with no miss yet; a failed one (miss.error) older than 30 min;
-// one whose 事後 is still open within 7 d of T, every 6 h (the whole report is re-run: bars <= T do not change).
+// one whose 事後 is still open within 7 d of T, every 6 h (the whole report is re-run: bars <= T do not change),
+// and not within 30 min of a failed refresh (refreshFailedAt) so one 429-ing setup cannot starve the others.
 export function pickPast(state, now) {
   const past = state.fred?.past ?? [];
   return past.find(p => !p.miss) ?? past.find(p => p.miss.error && now - p.miss.at >= RETRY)
-    ?? past.find(p => !p.miss.error && p.miss.hind?.result === 'open' && now < p.miss.T + 7 * DAY && now - p.miss.at >= REFRESH) ?? null;
+    ?? past.find(p => !p.miss.error && p.miss.hind?.result === 'open' && now < p.miss.T + 7 * DAY && now - p.miss.at >= REFRESH
+      && !(now - (p.miss.refreshFailedAt ?? 0) < RETRY)) ?? null;
 }
 
 // Fetches its own bars (sequential: Aster answers 429 to bursts) and replays on a NEW SMC core. Never rejects.
@@ -124,9 +126,11 @@ export async function analyzePast(state, setup, { now, get, exInfo } = {}) {
   } catch (e) { return { at: now, error: String(e?.message ?? e) }; }
 }
 
-// A failed run (e.g. a browser 429 after the cloud succeeded) never replaces a good report.
+// A failed run (e.g. a browser 429 after the cloud succeeded) never replaces a good report; it stamps refreshFailedAt
+// (pickPast backs off 30 min). A good report replaces p.miss whole, which clears it.
 export function applyMiss(state, id, report) {
   const p = state.fred?.past?.find(x => x.id === id);
-  if (p && !(report?.error && p.miss && !p.miss.error)) p.miss = report;
+  if (p && report?.error && p.miss && !p.miss.error) p.miss.refreshFailedAt = report.at;
+  else if (p) p.miss = report;
   return !!p;
 }
