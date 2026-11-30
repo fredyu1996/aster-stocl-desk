@@ -1,0 +1,147 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { DEFAULT_CFG } from '../core/desk.mjs';
+import { entryMinute, hindsight, liveCheck, pmrMiss, pmrVerdict, skipKey, smcMiss } from '../core/miss.mjs';
+import { MIN, Scanner } from '../core/pmr.mjs';
+import { makeCore, smcSource, SMC_ADJ, SMC_CFG } from '../core/smc.mjs';
+
+const H = 60 * MIN, DAY = 24 * H;
+const T0 = Date.parse('2026-11-23T15:00:00Z'); // a 1h bar open, 10:00 New York
+const spec = { symbol: 'NVDAUSDT', tickSize: 0.01, stepSize: 0.01, minQty: 0.01, minNotional: 5 };
+// Fred's long on the 1h chart: entry 100, SL 99, target 102.
+const setup = (over = {}) => ({ id: 'past-e1', kind: 'past', symbol: 'NVDAUSDT', direction: 1, entry: 100, stop: 99, target: 102, t1: T0, tf: '1h',
+  rr: 2, netRR: 1.8, riskUnit: 1.09, savedAt: T0 + 2 * DAY, ...over });
+// 1m bars, t = close time: the bar that opens at `open` with [low, high].
+const bar = (open, l, h) => ({ t: open + MIN, o: (l + h) / 2, h, l, c: (l + h) / 2, v: 10, q: 1000, tb: 500 });
+// n minutes from `start` away from the entry (100.5–101), with overrides by minute index
+const path = (n, start, over = {}) => Array.from({ length: n }, (_, i) => over[i] ? bar(start + i * MIN, ...over[i]) : bar(start + i * MIN, 100.5, 101));
+
+test('entryMinute: first 1m bar inside the 1h bar that touches the entry', () => {
+  // touches before the 1h bar opened do not count; T0 + 12 and T0 + 30 touch, so T = T0 + 12
+  const bars = path(120, T0 - 30 * MIN, { 10: [99.8, 100.2], 42: [99.9, 100.1], 60: [99.9, 100.1] });
+  assert.deepEqual(entryMinute(setup(), bars), { T: T0 + 12 * MIN, approx: false });
+  // a 15m bar: only minutes inside its 15 minutes
+  assert.deepEqual(entryMinute(setup({ tf: '15m', t1: T0 + 30 * MIN }), bars), { T: T0 + 30 * MIN, approx: false });
+});
+
+test('entryMinute: approx when none touches', () => {
+  // the only touch is in the next 1h bar
+  const bars = path(120, T0, { 61: [99.8, 100.2] });
+  assert.deepEqual(entryMinute(setup(), bars), { T: T0, approx: true });
+  assert.deepEqual(entryMinute(setup({ tf: 'weird' }), bars), { T: T0, approx: true }); // unknown tf = 1h
+});
+
+test('hindsight: stop beats target in one bar; target never on the fill bar; open after 7 days', () => {
+  const cfg = DEFAULT_CFG, T = T0 + 12 * MIN;
+  // the fill bar reaches the target (ignored), the next bar spans stop and target: stop
+  const stop = hindsight(setup(), [bar(T - MIN, 99.9, 100.1), bar(T, 99.95, 102.5), bar(T + MIN, 98.9, 102.1)], T, cfg);
+  assert.equal(stop.result, 'stop');
+  assert.equal(stop.exitAt, T + 2 * MIN);
+  assert.ok(Math.abs(stop.r + 1) < 0.05, `r ${stop.r}`);
+  const target = hindsight(setup(), [bar(T, 99.95, 102.5), bar(T + MIN, 100.5, 102.1)], T, cfg);
+  assert.equal(target.result, 'target');
+  assert.equal(target.exitAt, T + 2 * MIN);
+  assert.ok(target.r > 1.5, `r ${target.r}`);
+  // filled, then nothing for 7 days; a target touch after the 7 days does not count
+  const quiet = [bar(T, 99.95, 100.5), ...path(7 * 24 * 60, T + MIN), bar(T + 7 * DAY + 5 * MIN, 101, 102.5)];
+  assert.deepEqual(hindsight(setup(), quiet, T, cfg), { result: 'open', r: null, exitAt: null });
+});
+
+// A plain random walk (seed 32, as test/desk.test.mjs) that gives one proposal with the loosened params.
+const P = { poiWaitMin: 60, retestMin: 240, mssMin: 90, fvgMin: 30, entryWindowMin: 120, dispAtr: 0.8, poiDistAtr: 1.0, targetR: 2.5 };
+function walk() {
+  let x = 100, seed = 32;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647, T1 = Date.UTC(2026, 0, 5), out = [];
+  for (let i = 0; i < 12000; i++) {
+    const o = x; x = Math.max(5, x + (rnd() - 0.5) * 0.6 + Math.sin(i / 500) * 0.03);
+    out.push({ t: T1 + i * MIN, o, c: x, h: Math.max(o, x) + rnd() * 0.15, l: Math.min(o, x) - rnd() * 0.15, v: 10, q: 1000, tb: 500 });
+  }
+  return out;
+}
+const ctx = { cfg: { ...DEFAULT_CFG, pmr: P }, equity: 1000, active: [], spec };
+
+test('pmrMiss: no look-ahead', () => {
+  const series = walk(), p = new Scanner('NVDAUSDT', series, { params: P }).proposals[0], T = p.signalAt;
+  const s = setup({ direction: p.direction, entry: p.entry, stop: p.stop, target: p.target, t1: Math.floor(T / H) * H });
+  const cut = pmrMiss(s, series.filter(b => b.t <= T), T, ctx), later = pmrMiss(s, series.filter(b => b.t <= T + 2 * DAY), T, ctx);
+  assert.deepEqual(later, cut);
+  assert.equal(cut.stage, 'QUALIFIED');
+  assert.equal(cut.side, 'same');
+  assert.equal(cut.at, T);
+  assert.ok(cut.events.length <= 5 && cut.events.every(e => e.t <= T));
+  assert.equal(typeof cut.gate.ok, 'boolean');
+  assert.equal(cut.verdict, cut.gate.ok ? 'WOULD_ENTER' : `REVIEWER_${cut.gate.reason.split(' ')[0]}`);
+  // the same minute against the other side
+  assert.equal(pmrMiss({ ...s, direction: -s.direction }, series, T, ctx).verdict, 'OPPOSITE_SIDE');
+});
+
+test('pmrMiss: flat series → NO_1H_BREAKOUT', () => {
+  const flat = Array.from({ length: 3 * 24 * 60 }, (_, i) => bar(T0 - 2 * DAY + i * MIN, 99.9, 100.1)), T = T0 + 12 * MIN;
+  const r = pmrMiss(setup(), flat, T, ctx);
+  assert.equal(r.verdict, 'NO_1H_BREAKOUT');
+  assert.equal(r.side, 'none');
+  assert.equal(r.gate, null);
+});
+
+test('pmrMiss: verdict table', () => {
+  const T = T0, recent = [{ t: T - H }];
+  const v = (status, reason = null, dir = 1, events = recent, gate) =>
+    pmrVerdict({ status, reason, anchor: status === 'WAIT' ? null : { direction: dir }, plan: status === 'QUALIFIED' ? { direction: dir } : null }, events, setup(), T, gate);
+  assert.equal(v('WAIT_RETEST', 'FRESH_CAUSAL_15M_POI', 1, [{ t: T - 25 * H }]), 'NO_1H_BREAKOUT');
+  assert.equal(v('WAIT'), 'NO_1H_BREAKOUT');
+  assert.equal(v('PATTERN_CONFIRMED'), 'NO_1H_BREAKOUT');
+  assert.equal(v('WAIT_RETEST', 'FRESH_CAUSAL_15M_POI', -1), 'OPPOSITE_SIDE');
+  assert.equal(v('WAIT_POI', 'SEARCH_CAUSAL_15M_ZONE'), 'WAIT_POI');
+  assert.equal(v('SKIPPED', 'NO_FRESH_CAUSAL_POI'), 'NO_POI');
+  assert.equal(v('WAIT_RETEST', 'FRESH_CAUSAL_15M_POI'), 'WAIT_RETEST');
+  assert.equal(v('EXPIRED', 'EXPIRED_NO_TOUCH'), 'RETEST_TIMEOUT');
+  assert.equal(v('POI_TOUCHED', 'FIRST_PARENT_RETEST'), 'WAIT_MSS');
+  assert.equal(v('EXPIRED', 'NO_LTF_CONFIRMATION'), 'MSS_TIMEOUT');
+  assert.equal(v('EXPIRED', 'NO_ASSOCIATED_FVG'), 'NO_FVG');
+  assert.equal(v('LTF_CONFIRMED', '5M_MSS_DISPLACEMENT'), 'WAIT_ENTRY');
+  assert.equal(v('EXPIRED', 'ENTRY_WINDOW_PASSED'), 'WINDOW_PASSED');
+  assert.equal(v('CANCELLED', 'PARENT_POI_INVALIDATED'), 'SETUP_CANCELLED');
+  assert.equal(v('SKIPPED', 'INVALID_PERPETUAL_PLAN'), 'INVALID_PLAN');
+  assert.equal(v('QUALIFIED', 'PROPOSAL', 1, recent, { ok: true, reason: 'COLLECT' }), 'WOULD_ENTER');
+  assert.equal(v('QUALIFIED', 'PROPOSAL', 1, recent, { ok: false, reason: 'NET_RR 0.80 < 1.2' }), 'REVIEWER_NET_RR');
+  assert.equal(v('QUALIFIED', 'PROPOSAL', 1, recent, { ok: false, reason: 'RULE · avoid FLAG' }), 'REVIEWER_RULE');
+  assert.equal(v('QUALIFIED', 'PROPOSAL', -1, recent, { ok: true }), 'OPPOSITE_SIDE');
+  assert.equal(v('EXPIRED', 'SOMETHING_NEW'), 'EXPIRED');
+});
+
+test('smcMiss uses its own core: the live handle keeps its positions', async () => {
+  const exInfo = { symbols: [{ symbol: 'NVDAUSDT', status: 'TRADING', contractType: 'PERPETUAL', quoteAsset: 'USDT', baseAsset: 'NVDA', underlyingSubType: ['STOCK'] }] };
+  const src = await smcSource();
+  const live = (await makeCore(src, exInfo)).h, fresh = (await makeCore(src, exInfo)).h;
+  live.prep(SMC_CFG, SMC_ADJ, { pos: { AMDUSDT: { s: 'AMDUSDT', side: 'L', entry: 10, stop: 9, stop0: 9, qty: 1, t0: T0 } } });
+  fresh.prep(SMC_CFG, SMC_ADJ, null);
+  const before = live.account();
+  const bars = Array.from({ length: 4 * 24 * 60 }, (_, i) => { const c = 100 + i * 0.01 + Math.sin(i / 7); return { t: T0 - 4 * DAY + (i + 1) * MIN, o: c - 0.05, h: c + 0.2, l: c - 0.2, c, q: 1000, tb: 600 }; });
+  const r = smcMiss(setup(), bars, T0 - 3 * MIN, { h: fresh, cfg: DEFAULT_CFG });
+  assert.deepEqual(live.positions(), ['AMDUSDT']);
+  assert.deepEqual(live.account(), before);
+  assert.equal(typeof r.verdict, 'string');
+  assert.ok(['same', 'opposite', 'none'].includes(r.side));
+  assert.equal(r.took, r.verdict === 'WOULD_ENTER');
+  assert.equal(skipKey('q 52 < 65 at 15m: weak zone'), 'q # < # at 15m');
+  // the core's scan rows name the base asset (b), as SM.lastScan builds them; the last 5m step's row is the one read
+  const fake = cands => { const steps = []; return { steps, h: { positions: () => [], step: T => { steps.push(T); return { closed: [], scan: { t: T, cands } }; } } }; };
+  const skipped = fake([{ b: 'AMD', side: 'L', took: true }, { b: 'NVDA', side: 'S', took: false, skip: 'q 52 < 65: weak' }]);
+  assert.deepEqual(smcMiss(setup(), bars, T0 - 3 * MIN, { h: skipped.h }), { took: false, skip: 'q # < #', side: 'opposite', verdict: 'q # < #' });
+  assert.deepEqual([skipped.steps.length, skipped.steps[0], skipped.steps.at(-1)], [24, T0 - 2 * H, T0 - 5 * MIN]);
+  assert.deepEqual(smcMiss(setup(), bars, T0 - 3 * MIN, { h: fake([{ b: 'NVDA', side: 'L', took: true }]).h }), { took: true, skip: null, side: 'same', verdict: 'WOULD_ENTER' });
+});
+
+test('liveCheck reads decisions / trades within ±2 h only', () => {
+  const T = T0;
+  const state = {
+    trades: [{ symbol: 'NVDAUSDT', entryAt: T + 3 * H }, { symbol: 'AMDUSDT', entryAt: T }],
+    decisions: [{ t: T + 30 * MIN, symbol: 'NVDAUSDT', status: 'Declined', reason: 'NET_RR 0.90 < 1.2' }, { t: T - 3 * H, symbol: 'NVDAUSDT', status: 'Declined', reason: 'OLD' }],
+    smc: { trades: [{ symbol: 'NVDAUSDT', entryAt: T - 2 * H }], decisions: [] },
+  };
+  assert.deepEqual(liveCheck(state, setup(), T), { pmr: 'declined: NET_RR 0.90 < 1.2', smc: 'entered' });
+  state.trades.push({ symbol: 'NVDAUSDT', entryAt: T + H });
+  state.smc = { trades: [], decisions: [{ t: T + 2 * H + MIN, symbol: 'NVDAUSDT', status: 'Declined', reason: 'late' }] };
+  assert.deepEqual(liveCheck(state, setup(), T), { pmr: 'entered', smc: 'none recorded' });
+  assert.deepEqual(liveCheck({}, setup(), T), { pmr: 'none recorded', smc: 'none recorded' });
+});
