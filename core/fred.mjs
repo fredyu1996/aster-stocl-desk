@@ -49,8 +49,9 @@ export function walkPlan(p, bars, cfg, now) {
     if (p.status === 'pending') {
       const tol = Math.max(0, (cfg.fredTolPct ?? FRED_TOL_PCT) / 100 || 0), near = p.entry * (1 + d * tol);
       let fill = p.entry, fillType = 'limit';
-      // a long triggers once the low is within tol above the entry, a short once the high is within tol below it
-      if (b.l > p.entry || b.h < p.entry) {
+      // A bar that reaches or gaps through the entry fills the limit at the entry; otherwise a long triggers at market once
+      // the low is within tol above the entry, a short once the high is within tol below it.
+      if (d === 1 ? b.l > p.entry : b.h < p.entry) {
         if (d === 1 ? b.l > near : b.h < near) continue;
         fill = fix(near * (1 + d * cfg.slip)); fillType = 'market';
       }

@@ -176,6 +176,11 @@ test('Fred plan: a touch of the entry is still a limit fill at the entry', () =>
   assert.deepEqual([p.status, p.fill, p.fillType], ['filled', 100, 'limit']);
 });
 
+test('Fred plan: a bar that gaps through the entry is a limit fill at the entry, never a worse market fill', () => {
+  const p = step(state(marks()), [[100.5, 101], [100.6, 101], [99.5, 99.8]]).fred.plans[0]; // long: whole bar below 100
+  assert.deepEqual([p.status, p.fill, p.fillType], ['filled', 100, 'limit']);
+});
+
 test('Fred plan: a short that comes within 0.1 % fills at market with slippage against; outside it does not', () => {
   const s = step(state(marks(100, 101, 98)), [[99.5, 99.8], [99.5, 99.8], [99.6, 99.95]]);
   const p = s.fred.plans[0];
