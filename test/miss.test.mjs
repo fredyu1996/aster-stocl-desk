@@ -44,7 +44,10 @@ test('hindsight: stop beats target in one bar; target never on the fill bar; ope
   assert.ok(target.r > 1.5, `r ${target.r}`);
   // filled, then nothing for 7 days; a target touch after the 7 days does not count
   const quiet = [bar(T, 99.95, 100.5), ...path(7 * 24 * 60, T + MIN), bar(T + 7 * DAY + 5 * MIN, 101, 102.5)];
-  assert.deepEqual(hindsight(setup(), quiet, T, cfg), { result: 'open', r: null, exitAt: null });
+  assert.deepEqual(hindsight(setup(), quiet, T, cfg), { result: 'open', r: null, exitAt: null, filled: true, fillAt: T + MIN });
+  assert.deepEqual([stop.filled, stop.fillAt], [true, T + MIN]);
+  // never reached the entry: open and not filled (「未入到價」)
+  assert.deepEqual(hindsight(setup(), path(60, T), T, cfg), { result: 'open', r: null, exitAt: null, filled: false, fillAt: null });
 });
 
 // A plain random walk (seed 32, as test/desk.test.mjs) that gives one proposal with the loosened params.
@@ -166,6 +169,17 @@ test('pickPast: oldest unanalysed first; failed retried after 30 min only', () =
   assert.equal(pickPast(st, now + 25 * MIN).id, 'a');
   assert.equal(pickPast({}, now), null);
 });
+test('pickPast: an open 事後 is re-run every 6 h within 7 d of T, after un-analysed and failed ones', () => {
+  const T = T0, ok = (id, at, result = 'open') => setup({ id, miss: { at, T, hind: { result } } });
+  const st = { fred: { past: [ok('done', T, 'stop'), ok('open', T)] } };
+  assert.equal(pickPast(st, T + 6 * H - 1), null);
+  assert.equal(pickPast(st, T + 6 * H).id, 'open');
+  assert.equal(pickPast(st, T + 7 * DAY), null); // the hindsight window is over
+  st.fred.past.push(setup({ id: 'failed', miss: { at: T, error: 'x' } }));
+  assert.equal(pickPast(st, T + 6 * H).id, 'failed');
+  st.fred.past.push(setup({ id: 'new' }));
+  assert.equal(pickPast(st, T + 6 * H).id, 'new');
+});
 // Binance-style 1m klines rows from startTime
 const fakeGet = reqs => async (path, { startTime }) => {
   reqs.push(startTime);
@@ -188,9 +202,23 @@ test('analyzePast never rejects: a 429 becomes miss.error', async () => {
   const r = await analyzePast({ cfg: { ...DEFAULT_CFG }, fred: { past: [] } }, setup(), { now: T0, get });
   assert.deepEqual(r, { at: T0, error: 'HTTP 429' });
 });
+test('analyzePast: an empty (pre-listing) fetch is an error, not a report', async () => {
+  const r = await analyzePast({ cfg: { ...DEFAULT_CFG }, fred: { past: [] } }, setup(), { now: T0 + 10 * DAY, get: async () => [] });
+  assert.deepEqual(r, { at: T0 + 10 * DAY, error: 'no bars' });
+});
+test('analyzePast never fetches past now', async () => {
+  const reqs = [], now = T0 + 30 * MIN; // inside the entry chart bar
+  await analyzePast({ cfg: { ...DEFAULT_CFG }, fred: { past: [] } }, setup(), { now, get: fakeGet(reqs) });
+  assert.equal(Math.min(...reqs), now - 4 * DAY - MIN, 'the 4 d window ends at now, not at the end of the chart bar');
+});
 test('applyMiss sets the report only on an existing setup', () => {
   const st = { fred: { past: [setup()] } };
   assert.equal(applyMiss(st, 'past-e1', { at: 1 }), true);
   assert.deepEqual(st.fred.past[0].miss, { at: 1 });
   assert.equal(applyMiss(st, 'gone', { at: 2 }), false);
+  // a later failed run (browser 429 after the cloud succeeded) keeps the good report; a good one replaces it
+  assert.equal(applyMiss(st, 'past-e1', { at: 3, error: 'HTTP 429' }), true);
+  assert.deepEqual(st.fred.past[0].miss, { at: 1 });
+  applyMiss(st, 'past-e1', { at: 4, T: 5 });
+  assert.deepEqual(st.fred.past[0].miss, { at: 4, T: 5 });
 });

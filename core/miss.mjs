@@ -18,11 +18,13 @@ export function entryMinute(setup, bars1m) {
   return b ? { T: b.t - MIN, approx: false } : { T: setup.t1, approx: true };
 }
 
-// What the setup did from T on, with the plan tracker's fill rules, for at most 7 days.
+// What the setup did from T on, with the plan tracker's fill rules, for at most 7 days. filled / fillAt tell an
+// 'open' that never reached the entry from one still running.
 export function hindsight(setup, bars1m, T, cfg) {
   const p = { ...setup, status: 'pending', activeAfter: T, checkedTo: 0 };
   walkPlan(p, bars1m.filter(b => b.t <= T + 7 * DAY), cfg, T + 7 * DAY);
-  return p.status === 'won' || p.status === 'lost' ? { result: p.status === 'won' ? 'target' : 'stop', r: p.r, exitAt: p.exitAt } : { result: 'open', r: null, exitAt: null };
+  const fill = { filled: p.status !== 'pending', fillAt: p.fillAt ?? null };
+  return p.status === 'won' || p.status === 'lost' ? { result: p.status === 'won' ? 'target' : 'stop', r: p.r, exitAt: p.exitAt, ...fill } : { result: 'open', r: null, exitAt: null, ...fill };
 }
 
 // Scanner (status, reason) → verdict, first match, after the breakout and side checks (see pmrVerdict). Exported for the UI.
@@ -90,9 +92,14 @@ export function liveCheck(state, setup, T) {
   return { pmr: say(state.trades, state.decisions), smc: say(state.smc?.trades, state.smc?.decisions) };
 }
 
-const RETRY = 30 * MIN, NO_SPEC = { tickSize: 0.01, stepSize: 0.001, minQty: 0, minNotional: 5 };
-// Oldest Past setup still to analyse: no miss yet, or a failed one (miss.error) older than 30 min.
-export const pickPast = (state, now) => (state.fred?.past ?? []).find(p => !p.miss || (p.miss.error && now - p.miss.at >= RETRY)) ?? null;
+const RETRY = 30 * MIN, REFRESH = 6 * H, NO_SPEC = { tickSize: 0.01, stepSize: 0.001, minQty: 0, minNotional: 5 };
+// The Past setup to analyse this cycle, in order: the oldest with no miss yet; a failed one (miss.error) older than 30 min;
+// one whose 事後 is still open within 7 d of T, every 6 h (the whole report is re-run: bars <= T do not change).
+export function pickPast(state, now) {
+  const past = state.fred?.past ?? [];
+  return past.find(p => !p.miss) ?? past.find(p => p.miss.error && now - p.miss.at >= RETRY)
+    ?? past.find(p => !p.miss.error && p.miss.hind?.result === 'open' && now < p.miss.T + 7 * DAY && now - p.miss.at >= REFRESH) ?? null;
+}
 
 // Fetches its own bars (sequential: Aster answers 429 to bursts) and replays on a NEW SMC core. Never rejects.
 export async function analyzePast(state, setup, { now, get, exInfo } = {}) {
@@ -101,11 +108,13 @@ export async function analyzePast(state, setup, { now, get, exInfo } = {}) {
     const pmrSrc = cfg.pmrSource === 'mark' ? 'mark' : 'trade', smcSrc = cfg.smcSource === 'mark' ? 'mark' : 'trade';
     const win = {};
     for (const source of new Set([pmrSrc, smcSrc, ...(smcSrc === 'mark' ? ['trade'] : [])]))
-      win[source] = await fetchBars(sym, { since: 0, minutes: 4 * 1440, now: end, source, get });
+      win[source] = await fetchBars(sym, { since: 0, minutes: 4 * 1440, now: Math.min(end, now), source, get });
+    const smcBars = smcSrc === 'mark' ? withTradeVolume(win.mark, win.trade) : win[smcSrc];
+    // an empty or pre-listing window would give a believable wrong report: make it an error, retried in 30 min
+    if (!win[pmrSrc].length || !smcBars.length) throw new Error('no bars');
     const { T, approx } = entryMinute(setup, win[pmrSrc]);
     const later = await fetchBars(sym, { since: win[pmrSrc].at(-1)?.t ?? 0, minutes: 7 * 1440, now: Math.min(setup.t1 + 7 * DAY, now), source: pmrSrc, get });
     const seen = new Set(), pmrBars = [...win[pmrSrc], ...later].sort((a, b) => a.t - b.t).filter(b => !seen.has(b.t) && seen.add(b.t));
-    const smcBars = smcSrc === 'mark' ? withTradeVolume(win.mark, win.trade) : win[smcSrc];
     const info = exInfo?.symbols?.find(s => s.symbol === sym);
     const { h } = await makeCore(await smcSource(), exInfo);
     h.prep(SMC_CFG, cfg.collect?.smc ? {} : SMC_ADJ, null);
@@ -115,8 +124,9 @@ export async function analyzePast(state, setup, { now, get, exInfo } = {}) {
   } catch (e) { return { at: now, error: String(e?.message ?? e) }; }
 }
 
+// A failed run (e.g. a browser 429 after the cloud succeeded) never replaces a good report.
 export function applyMiss(state, id, report) {
   const p = state.fred?.past?.find(x => x.id === id);
-  if (p) p.miss = report;
+  if (p && !(report?.error && p.miss && !p.miss.error)) p.miss = report;
   return !!p;
 }
