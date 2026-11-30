@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { cycle, freshState, normalize } from '../core/desk.mjs';
-import { fredSummary, fredSymbols, planOf, trackFred } from '../core/fred.mjs';
+import { deletePast, fredSummary, fredSymbols, planOf, savePast, trackFred } from '../core/fred.mjs';
 import { MIN } from '../core/pmr.mjs';
 
 const T0 = Date.parse('2026-11-23T15:00:00Z');
@@ -83,7 +83,7 @@ test('Fred plan: invalid or incomplete plans are skipped', () => {
 
 test('Fred plans: old state normalizes, an error is stored, the cycle and traders are untouched', () => {
   const old = normalize({ cfg: {}, acct: { balance: 1000 } });
-  assert.deepEqual(old.fred, { plans: [] });
+  assert.deepEqual(old.fred, { plans: [], past: [] });
   const bad = freshState(); bad.fred.plans = null;
   trackFred(bad, {}, { now: T0 });
   assert.match(bad.fred.error, /./);
@@ -96,4 +96,53 @@ test('Fred plans: old state normalizes, an error is stored, the cycle and trader
   const b = cycle({ ...s0, marks: {} }, mk(now), { now, makeScanner: fake });
   assert.equal(a.fred.plans[0].status, 'filled');
   for (const k of ['orders', 'positions', 'trades', 'decisions', 'acct']) assert.deepEqual(a[k], b[k], k);
+});
+
+test('savePast snapshots en / sl / tp, removes the three marks, keeps other marks', () => {
+  const s = state(marks());
+  const p = savePast(s, 'NVDAUSDT', AT + MIN);
+  assert.equal(p.id, 'past-e1');
+  assert.equal(p.kind, 'past');
+  assert.deepEqual([p.direction, p.entry, p.stop, p.target, p.t1, p.tf, p.rr], [1, 100, 99, 102, T0, '1h', 2]);
+  assert.equal(s.fred.past.length, 1);
+  assert.deepEqual(s.marks.NVDAUSDT.map(m => m.type), ['ob']);
+});
+
+test('savePast cancels the Coming plan from the same marks even when filled', () => {
+  const s = step(state(marks()), [[100.5, 101], [100.6, 101], [99.9, 100.4]]);
+  assert.equal(s.fred.plans[0].status, 'filled');
+  savePast(s, 'NVDAUSDT', T0 + 5 * MIN);
+  assert.equal(s.fred.plans[0].status, 'cancelled');
+  assert.equal(s.fred.plans[0].reason, 'past');
+  const sum = fredSummary(s.fred.plans);
+  assert.deepEqual([sum.closed, sum.open, sum.pending], [0, 0, 0]);
+});
+
+test('savePast returns null without all three marks or with SL on the wrong side', () => {
+  const a = state(marks().filter(m => m.type !== 'sl'));
+  assert.equal(savePast(a, 'NVDAUSDT', AT), null);
+  assert.equal(a.marks.NVDAUSDT.length, 3);
+  const b = state(marks(100, 101, 102));
+  assert.equal(savePast(b, 'NVDAUSDT', AT), null);
+  assert.equal(b.marks.NVDAUSDT.length, 4);
+});
+
+test('deletePast removes one setup by id', () => {
+  const s = state(marks());
+  savePast(s, 'NVDAUSDT', AT);
+  assert.equal(deletePast(s, 'past-e1'), true);
+  assert.equal(deletePast(s, 'past-e1'), false);
+  assert.equal(s.fred.past.length, 0);
+});
+
+test('trackFred never walks Past setups', () => {
+  const s = state(marks());
+  savePast(s, 'NVDAUSDT', AT);
+  step(s, [[100.5, 101], [99.9, 100.4], [99.9, 100.4]]);
+  assert.equal(s.fred.plans.length, 0);
+  assert.equal(s.fred.past[0].status, undefined);
+});
+
+test('old state without fred.past normalizes', () => {
+  assert.deepEqual(normalize({ ...freshState(), fred: { plans: [] } }).fred.past, []);
 });
