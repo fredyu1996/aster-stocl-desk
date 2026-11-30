@@ -6,6 +6,7 @@ import { PMR_DEFAULT, PMR_PRESETS, Scanner } from '../core/pmr.mjs';
 import { coach, digest, weeks } from '../core/digest.mjs';
 import { filterReport } from '../core/postmortem.mjs';
 import { fredSummary, fredSymbols } from '../core/fred.mjs';
+import { analyzePast, applyMiss, pickPast } from '../core/miss.mjs';
 import { loadPosture } from '../core/regime.mjs';
 import { features, learn, ruleKey, ruleLabel } from '../core/reviewer.mjs';
 import { C, ago, drawCandles, fmt, hhmm, money, pct, tradeOverlay } from './charts.mjs';
@@ -166,8 +167,12 @@ async function refresh() {
       new Scanner(sym, market.bars[sym], { tickSize: market.universe.specs[sym]?.tickSize, params: state.cfg.pmr }).history[60].slice(-60)]));
     const core = await smcCore(market.info).catch(e => { status.note = `SMC Trader: ${e.message}`; return null; });
     const store_ = st();
+    // One Past setup's miss report per cycle, only where this browser will trade. Async, so it runs before update().
+    const now = Date.now(), ps = !store_ || status.takeover || mayTrade(state.lastCycle) ? pickPast(state, now) : null;
+    const miss = ps && await analyzePast(state, ps, { now, exInfo: market.info });
     if (!store_) {
       state = withSmc(cycle(state, market, { by: 'browser' }), market, core);
+      if (ps) applyMiss(state, ps.id, miss);
       LS.set('asd_state', persistable(state));
       status.source = '本機 paper（呢個瀏覽器）'; status.role = 'off';
       return;
@@ -180,6 +185,7 @@ async function refresh() {
         if (!(status.takeover || mayTrade(n.lastCycle))) return null;
         const next = withSmc(cycle(n, market, { by: 'browser' }), market, core);
         next.lastCycle = { ...next.lastCycle, dev: sync.dev, name: sync.name };
+        if (ps) applyMiss(next, ps.id, miss); // on the fresh copy: a setup deleted meanwhile is left alone
         return persistable(next);
       });
       state = normalize(res.state);
