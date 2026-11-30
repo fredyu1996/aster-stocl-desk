@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { cycle, freshState, normalize } from '../core/desk.mjs';
 import { deletePast, fredSummary, fredSymbols, planOf, savePast, trackFred } from '../core/fred.mjs';
+import { applyMiss, pickPast } from '../core/miss.mjs';
 import { MIN } from '../core/pmr.mjs';
 
 const T0 = Date.parse('2026-11-23T15:00:00Z');
@@ -101,7 +102,7 @@ test('Fred plans: old state normalizes, an error is stored, the cycle and trader
 test('savePast snapshots en / sl / tp, removes the three marks, keeps other marks', () => {
   const s = state(marks());
   const p = savePast(s, 'NVDAUSDT', AT + MIN);
-  assert.equal(p.id, 'past-e1');
+  assert.equal(p.id, `past-e1-${AT + MIN}`);
   assert.equal(p.kind, 'past');
   assert.deepEqual([p.direction, p.entry, p.stop, p.target, p.t1, p.tf, p.rr], [1, 100, 99, 102, T0, '1h', 2]);
   assert.equal(s.fred.past.length, 1);
@@ -129,9 +130,9 @@ test('savePast returns null without all three marks or with SL on the wrong side
 
 test('deletePast removes one setup by id', () => {
   const s = state(marks());
-  savePast(s, 'NVDAUSDT', AT);
-  assert.equal(deletePast(s, 'past-e1'), true);
-  assert.equal(deletePast(s, 'past-e1'), false);
+  const { id } = savePast(s, 'NVDAUSDT', AT);
+  assert.equal(deletePast(s, id), true);
+  assert.equal(deletePast(s, id), false);
   assert.equal(s.fred.past.length, 0);
 });
 
@@ -145,4 +146,23 @@ test('trackFred never walks Past setups', () => {
 
 test('old state without fred.past normalizes', () => {
   assert.deepEqual(normalize({ ...freshState(), fred: { plans: [] } }).fred.past, []);
+});
+
+test('savePast twice from re-created marks (Ctrl+Z) gives two ids, each analysed once', () => {
+  const s = state(marks());
+  const a = savePast(s, 'NVDAUSDT', AT + MIN);
+  s.marks.NVDAUSDT = marks(); // undo brings the same mark ids back
+  const b = savePast(s, 'NVDAUSDT', AT + 2 * MIN);
+  assert.notEqual(a.id, b.id);
+  const now = AT + 3 * MIN, seen = [];
+  for (let i = 0; i < 4; i++) { const p = pickPast(s, now); if (!p) break; seen.push(p.id); applyMiss(s, p.id, { at: now, T: T0, hind: { result: 'stop' } }); }
+  assert.deepEqual(seen, [a.id, b.id]);
+  assert.equal(deletePast(s, a.id), true);
+  assert.deepEqual(s.fred.past.map(p => p.id), [b.id]);
+});
+
+test('savePast never removes a mark without an id', () => {
+  const s = state([...marks(), { type: 'ob', t1: T0, p1: 1, p2: 2, at: AT }]);
+  savePast(s, 'NVDAUSDT', AT);
+  assert.deepEqual(s.marks.NVDAUSDT.map(m => m.type), ['ob', 'ob']);
 });
