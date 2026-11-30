@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DEFAULT_CFG } from '../core/desk.mjs';
-import { entryMinute, hindsight, liveCheck, pmrMiss, pmrVerdict, skipKey, smcMiss } from '../core/miss.mjs';
+import { analyzePast, applyMiss, entryMinute, hindsight, liveCheck, pickPast, pmrMiss, pmrVerdict, skipKey, smcMiss } from '../core/miss.mjs';
 import { MIN, Scanner } from '../core/pmr.mjs';
 import { M5, makeCore, smcSource, SMC_ADJ, SMC_CFG } from '../core/smc.mjs';
 
@@ -156,4 +156,41 @@ test('liveCheck reads decisions / trades within ±2 h only', () => {
   state.smc = { trades: [], decisions: [{ t: T + 2 * H + MIN, symbol: 'NVDAUSDT', status: 'Declined', reason: 'late' }] };
   assert.deepEqual(liveCheck(state, setup(), T), { pmr: 'entered', smc: 'none recorded' });
   assert.deepEqual(liveCheck({}, setup(), T), { pmr: 'none recorded', smc: 'none recorded' });
+});
+
+test('pickPast: oldest unanalysed first; failed retried after 30 min only', () => {
+  const now = T0, st = { fred: { past: [setup({ id: 'a', miss: { at: now - 5 * MIN, error: 'x' } }), setup({ id: 'b', miss: { at: now, T: 1 } }), setup({ id: 'c' }), setup({ id: 'd' })] } };
+  assert.equal(pickPast(st, now).id, 'c');
+  st.fred.past = st.fred.past.filter(p => p.id !== 'c' && p.id !== 'd');
+  assert.equal(pickPast(st, now), null);
+  assert.equal(pickPast(st, now + 25 * MIN).id, 'a');
+  assert.equal(pickPast({}, now), null);
+});
+// Binance-style 1m klines rows from startTime
+const fakeGet = reqs => async (path, { startTime }) => {
+  reqs.push(startTime);
+  return Array.from({ length: 1500 }, (_, i) => { const o = startTime + i * MIN, c = 100 + Math.sin(o / 4e5);
+    return [o, c, c + 0.2, c - 0.2, c, 10, o + MIN - 1, 1000, 5, 5, 500, 0]; });
+};
+test('analyzePast fetches its own window (older than 100 h) with the given get', async () => {
+  const now = T0 + 10 * DAY, reqs = [], s = setup(), st = { cfg: { ...DEFAULT_CFG }, acct: { equity: 1000 }, rules: { active: [] }, fred: { past: [s] } };
+  const exInfo = { symbols: [{ symbol: 'NVDAUSDT', status: 'TRADING', contractType: 'PERPETUAL', quoteAsset: 'USDT', baseAsset: 'NVDA', underlyingSubType: ['STOCK'] }] };
+  const r = await analyzePast(st, s, { now, get: fakeGet(reqs), exInfo });
+  assert.ok(!r.error, r.error);
+  assert.ok(reqs.length && Math.min(...reqs) < T0 - 3 * DAY, 'replay window starts >3 d before t1');
+  assert.equal(typeof r.pmr.verdict, 'string');
+  assert.equal(typeof r.smc.verdict, 'string');
+  assert.ok(['target', 'stop', 'open'].includes(r.hind.result));
+  assert.deepEqual(r.settings, { preset: DEFAULT_CFG.pmrPreset, smcRaw: false });
+});
+test('analyzePast never rejects: a 429 becomes miss.error', async () => {
+  const get = async () => { throw Object.assign(new Error('HTTP 429'), { status: 429 }); };
+  const r = await analyzePast({ cfg: { ...DEFAULT_CFG }, fred: { past: [] } }, setup(), { now: T0, get });
+  assert.deepEqual(r, { at: T0, error: 'HTTP 429' });
+});
+test('applyMiss sets the report only on an existing setup', () => {
+  const st = { fred: { past: [setup()] } };
+  assert.equal(applyMiss(st, 'past-e1', { at: 1 }), true);
+  assert.deepEqual(st.fred.past[0].miss, { at: 1 });
+  assert.equal(applyMiss(st, 'gone', { at: 2 }), false);
 });

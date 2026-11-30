@@ -1,10 +1,11 @@
 // Miss report for Fred's Past setups: why the PMR Trader and the SMC Trader did not enter at his entry minute.
 // Pure replays on bars the caller fetched. No look-ahead: each replay sees only 1m bars with close time t <= T
 // (T = the entry minute's open time). Record only: nothing here touches state or the live SMC core.
+import { fetchBars, specOf } from './aster.mjs';
 import { walkPlan } from './fred.mjs';
 import { MIN, Scanner } from './pmr.mjs';
 import { preTrade } from './reviewer.mjs';
-import { framesFrom1m, M5, runStep } from './smc.mjs';
+import { framesFrom1m, M5, makeCore, runStep, smcSource, SMC_ADJ, SMC_CFG, withTradeVolume } from './smc.mjs';
 
 const H = 60 * MIN, DAY = 24 * H;
 const TF = { '1m': MIN, '5m': 5 * MIN, '15m': 15 * MIN, '1h': H, '4h': 4 * H, '1d': DAY };
@@ -87,4 +88,35 @@ export function liveCheck(state, setup, T) {
     return d ? `${String(d.status).toLowerCase()}: ${d.reason}` : 'none recorded';
   };
   return { pmr: say(state.trades, state.decisions), smc: say(state.smc?.trades, state.smc?.decisions) };
+}
+
+const RETRY = 30 * MIN, NO_SPEC = { tickSize: 0.01, stepSize: 0.001, minQty: 0, minNotional: 5 };
+// Oldest Past setup still to analyse: no miss yet, or a failed one (miss.error) older than 30 min.
+export const pickPast = (state, now) => (state.fred?.past ?? []).find(p => !p.miss || (p.miss.error && now - p.miss.at >= RETRY)) ?? null;
+
+// Fetches its own bars (sequential: Aster answers 429 to bursts) and replays on a NEW SMC core. Never rejects.
+export async function analyzePast(state, setup, { now, get, exInfo } = {}) {
+  try {
+    const cfg = state.cfg, sym = setup.symbol, end = setup.t1 + tfMs(setup.tf);
+    const pmrSrc = cfg.pmrSource === 'mark' ? 'mark' : 'trade', smcSrc = cfg.smcSource === 'mark' ? 'mark' : 'trade';
+    const win = {};
+    for (const source of new Set([pmrSrc, smcSrc, ...(smcSrc === 'mark' ? ['trade'] : [])]))
+      win[source] = await fetchBars(sym, { since: 0, minutes: 4 * 1440, now: end, source, get });
+    const { T, approx } = entryMinute(setup, win[pmrSrc]);
+    const later = await fetchBars(sym, { since: win[pmrSrc].at(-1)?.t ?? 0, minutes: 7 * 1440, now: Math.min(setup.t1 + 7 * DAY, now), source: pmrSrc, get });
+    const seen = new Set(), pmrBars = [...win[pmrSrc], ...later].sort((a, b) => a.t - b.t).filter(b => !seen.has(b.t) && seen.add(b.t));
+    const smcBars = smcSrc === 'mark' ? withTradeVolume(win.mark, win.trade) : win[smcSrc];
+    const info = exInfo?.symbols?.find(s => s.symbol === sym);
+    const { h } = await makeCore(await smcSource(), exInfo);
+    h.prep(SMC_CFG, cfg.collect?.smc ? {} : SMC_ADJ, null);
+    return { at: now, T, approx, pmr: pmrMiss(setup, pmrBars, T, { cfg, equity: state.acct?.equity, active: state.rules?.active, spec: info?.filters ? specOf(info) : NO_SPEC }),
+      smc: smcMiss(setup, smcBars, T, { h }), live: liveCheck(state, setup, T), hind: hindsight(setup, pmrBars, T, cfg),
+      settings: { preset: cfg.pmrPreset, smcRaw: !!cfg.collect?.smc } };
+  } catch (e) { return { at: now, error: String(e?.message ?? e) }; }
+}
+
+export function applyMiss(state, id, report) {
+  const p = state.fred?.past?.find(x => x.id === id);
+  if (p) p.miss = report;
+  return !!p;
 }
