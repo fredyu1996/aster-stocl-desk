@@ -105,9 +105,9 @@ const wall = createChartWall($('#chartwall'), {
   // Fred saves a finished setup (2026-11-30): snapshot + remove the three marks, on the fresh copy (core/fred.mjs savePast).
   async savePast(sym) {
     await flushMarks();
-    let ok = false;
+    let ok = null; // null = mutate failed before the callback ran: keep its own 儲存失敗 note
     await mutate(n => { ok = !!savePast(n, sym, Date.now()); });
-    if (!ok) { status.note = '要畫齊 Entry / SL / Target，SL 同 Target 喺 Entry 兩邊'; render(); }
+    if (ok === false) { status.note = '要畫齊 Entry / SL / Target，SL 同 Target 喺 Entry 兩邊'; render(); }
   },
   onClose() { render(); },
 });
