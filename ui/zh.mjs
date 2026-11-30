@@ -43,7 +43,7 @@ export const evt = s => EVENT[s] ?? String(s ?? '').replace(/^GRADE /, '評分 '
 // Fred's own plans (core/fred.mjs): status codes and why a pending plan was cancelled.
 export const FRED_STATUS = { pending: '等入場', filled: '入咗', won: '中 target', lost: '中 stop', cancelled: '取消' };
 export const fredSt = p => p.status === 'cancelled' && p.reason === 'past' ? '取消（存咗做 Past）'
-  : `${FRED_STATUS[p.status] ?? p.status}${p.status === 'cancelled' ? (p.reason === 'replaced' ? '（你改咗）' : '（你擦咗）') : ''}`;
+  : `${FRED_STATUS[p.status] ?? p.status}${p.status === 'cancelled' ? (p.reason === 'replaced' ? '（你改咗）' : '（你擦咗）') : ''}${p.fillType === 'market' ? ' · 市價入' : ''}`;
 // Past setups (core/miss.mjs): why each agent missed the setup. Codes of PMR_VERDICT plus the ones pmrVerdict / smcMiss add.
 export const MISS = { NO_1H_BREAKOUT: '冇 1H breakout', OPPOSITE_SIDE: '1H 方向相反', WAIT_POI: '等 POI', NO_POI: '搵唔到 POI', WAIT_RETEST: '等 retest',
   RETEST_TIMEOUT: 'retest 逾時', WAIT_MSS: '等 MSS', MSS_TIMEOUT: 'MSS 逾時', NO_FVG: '冇 FVG', WAIT_ENTRY: '等入場', WINDOW_PASSED: '入場窗口過咗',

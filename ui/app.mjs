@@ -683,7 +683,7 @@ function settings() {
     <div class="grid">${num('universe', 'Watch 幾多隻（成交額排名）', 1)}${num('minVolume', '最少 24h 成交額（USDT）', 1000)}
     ${num('riskPct', '每單風險（淨值 %）')}${num('maxNotional', '每單最大名義（USDT）')}${num('levCap', '總槓桿上限（×）')}
     ${num('maxOpen', '持倉 + 掛單上限', 1)}${num('picks', '北牆心水數目', 1)}${num('minNetRR', '最少 net R:R')}${num('maxSpreadPct', '最大點差 %')}
-    ${num('fee', '每邊 taker 手續費（0.0004 = 0.04%）')}${num('slip', '離場滑價（0.0005 = 0.05%）')}${num('timeExitMin', '時間離場（分鐘，留空 = 冇）', 1, '冇')}
+    ${num('fee', '每邊 taker 手續費（0.0004 = 0.04%）')}${num('slip', '離場滑價（0.0005 = 0.05%）')}${num('timeExitMin', '時間離場（分鐘，留空 = 冇）', 1, '冇')}${num('fredTolPct', '你嘅 plan：差幾多 % 都當市價入（0.1 = 0.1%）')}
     <label>一定要 watch（逗號分隔）<input data-cfg="always" value="${esc(c.always.join(','))}"></label>
     <label>排除（逗號分隔）<input data-cfg="exclude" value="${esc(c.exclude.join(','))}"></label></div>
     <p><label class="switch"><input type="checkbox" data-cfg="picksOnly" ${c.picksOnly ? 'checked' : ''}> PMR Trader 只做心水牆上面嘅 proposal</label></p>

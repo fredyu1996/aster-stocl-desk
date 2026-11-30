@@ -5,7 +5,7 @@ import { postmortem } from './postmortem.mjs';
 import { autoLearn, learnSummary, learningRows } from './learn.mjs';
 import { newsTag } from './news.mjs';
 import { timeMachine } from './timemachine.mjs';
-import { trackFred } from './fred.mjs';
+import { FRED_TOL_PCT, trackFred } from './fred.mjs';
 import { grade, learn, markCheck, preTrade, ruleKey, sizeFor, timeExitMs } from './reviewer.mjs';
 
 export const START = 1000;
@@ -16,6 +16,8 @@ export const DEFAULT_CFG = {
   // Bar sources (Fred, 2026-11-26: 改用 mark price). The SMC Trader stays on traded klines by default: on 499 days of mark
   // klines it took 0 trades (2026-11-26 backtest); Settings switches either.
   pmrSource: 'mark', smcSource: 'trade',
+  // Fred's own plans fill at market once price comes within this % of his entry (core/fred.mjs walkPlan, invariant 14).
+  fredTolPct: FRED_TOL_PCT,
   // Data-collection mode (Fred, 2026-11-29: 「traders 既思路唔洗比 reviewer 限制住先，因為我地而家係要收集多啲 trade」):
   // pmr = take proposals the Reviewer would decline for net R:R (net reward still > 0), approved / learned rules or not being a
   // pick; smc = run the SMC Trader without the crypto Reviewer's rules (SMC_ADJ, the raw settings). Risk sizing, one position
