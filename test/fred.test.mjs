@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { cycle, freshState, normalize } from '../core/desk.mjs';
-import { deletePast, fredSummary, fredSymbols, planOf, savePast, trackFred } from '../core/fred.mjs';
-import { applyMiss, pickPast } from '../core/miss.mjs';
+import { deletePast, FRED_REV, fredSummary, fredSymbols, planOf, savePast, trackFred } from '../core/fred.mjs';
+import { applyMiss, hindsight, pickPast } from '../core/miss.mjs';
 import { MIN } from '../core/pmr.mjs';
 
 const T0 = Date.parse('2026-11-23T15:00:00Z');
@@ -165,4 +165,73 @@ test('savePast never removes a mark without an id', () => {
   const s = state([...marks(), { type: 'ob', t1: T0, p1: 1, p2: 2, at: AT }]);
   savePast(s, 'NVDAUSDT', AT);
   assert.deepEqual(s.marks.NVDAUSDT.map(m => m.type), ['ob', 'ob']);
+});
+
+// Near enough → market entry (Fred, 2026-11-30: 「如果差唔多到我個位,就市價入」), default 0.1 % (cfg.fredTolPct).
+const fix6 = n => Math.round(n * 1e6) / 1e6;
+const TOL = 0.001, SLIP = 0.0005;
+
+test('Fred plan: a touch of the entry is still a limit fill at the entry', () => {
+  const p = step(state(marks()), [[100.5, 101], [100.6, 101], [99.9, 100.4]]).fred.plans[0];
+  assert.deepEqual([p.status, p.fill, p.fillType], ['filled', 100, 'limit']);
+});
+
+test('Fred plan: a short that comes within 0.1 % fills at market with slippage against; outside it does not', () => {
+  const s = step(state(marks(100, 101, 98)), [[99.5, 99.8], [99.5, 99.8], [99.6, 99.95]]);
+  const p = s.fred.plans[0];
+  assert.deepEqual([p.status, p.fillType, p.fillAt], ['filled', 'market', T0 + 2 * MIN]);
+  assert.equal(p.fill, fix6(100 * (1 - TOL) * (1 - SLIP)));
+  const far = step(state(marks(100, 101, 98)), [[99.5, 99.8], [99.5, 99.8], [99.6, 99.89]]);
+  assert.equal(far.fred.plans[0].status, 'pending');
+});
+
+test('Fred plan: a long that comes within 0.1 % fills at market (mirror)', () => {
+  const p = step(state(marks()), [[100.5, 101], [100.5, 101], [100.08, 100.5]]).fred.plans[0];
+  assert.deepEqual([p.status, p.fillType], ['filled', 'market']);
+  assert.equal(p.fill, fix6(100 * (1 + TOL) * (1 + SLIP)));
+  assert.equal(step(state(marks()), [[100.5, 101], [100.5, 101], [100.11, 100.5]]).fred.plans[0].status, 'pending');
+});
+
+test('Fred plan: a near touch before an edit or erase fills the plan instead of cancelling it', () => {
+  const s = step(state(marks()), [[100.5, 101], [100.6, 101]]);
+  s.marks.NVDAUSDT = marks(100, 98, 102, ['e1', 's2', 't1'], T0 + 2 * MIN + 10_000);
+  step(s, [[100.5, 101], [100.6, 101], [100.05, 100.6], [100.6, 101]]);
+  assert.deepEqual([s.fred.plans[0].status, s.fred.plans[0].fillType, s.fred.plans[0].reason], ['filled', 'market', undefined]);
+  assert.equal(s.fred.plans[1].id, 'e1-s2-t1');
+  const r = step(state(marks()), [[100.5, 101], [100.6, 101]]);
+  r.marks.NVDAUSDT = [];
+  step(r, [[100.5, 101], [100.6, 101], [100.05, 100.6]]);
+  assert.equal(r.fred.plans[0].status, 'filled');
+});
+
+test('Fred plans: the one-time rev re-walk revives a replaced plan that filled before cancelledAt, never a later or Past one', () => {
+  const plan = (id, cancelledAt, reason = 'replaced') => ({ ...planOf('NVDAUSDT', marks(), freshState().cfg, AT), id,
+    status: 'cancelled', reason, cancelledAt, checkedTo: T0 + MIN });
+  const s = freshState();
+  s.fred.plans = [plan('a', T0 + 3 * MIN), plan('b', T0 + 2 * MIN), plan('c', T0 + 3 * MIN, 'past')];
+  const before = structuredClone(s.fred.plans);
+  assert.deepEqual(fredSymbols(s), ['NVDAUSDT']); // bars are loaded for the re-walk
+  // near touch closes at T0 + 3m: a (cancelled at 3m) fills, b (cancelled at 2m) does not; then the target
+  trackFred(s, { NVDAUSDT: bars([[100.5, 101], [100.6, 101], [100.6, 101], [100.05, 100.6], [100.5, 101], [101, 102.2]]) }, { now: T0 + 6 * MIN });
+  const [a, b, c] = s.fred.plans;
+  assert.deepEqual([a.status, a.fillType, a.fillAt, a.reason, a.cancelledAt], ['won', 'market', T0 + 3 * MIN, undefined, undefined]);
+  assert.deepEqual(b, before[1]);
+  assert.deepEqual(c, before[2]);
+  assert.equal(s.fred.rev, FRED_REV);
+  assert.deepEqual(fredSymbols(s), []);
+  // once done, never again
+  s.fred.plans.push(plan('d', T0 + 3 * MIN));
+  trackFred(s, { NVDAUSDT: bars([[100.5, 101], [100.6, 101], [100.6, 101], [100.05, 100.6]]) }, { now: T0 + 6 * MIN });
+  assert.equal(s.fred.plans[3].status, 'cancelled');
+});
+
+test('Fred plans: an old account normalizes fredTolPct to 0.1 (%)', () => {
+  assert.equal(normalize({ cfg: {}, acct: { balance: 1000 } }).cfg.fredTolPct, 0.1);
+  assert.equal(normalize({ cfg: { fredTolPct: 0.2 } }).cfg.fredTolPct, 0.2);
+});
+
+test('Past setup hindsight uses the same tolerance', () => {
+  const setup = { ...planOf('NVDAUSDT', marks(100, 101, 98), freshState().cfg, AT), t1: T0, tf: '1h' };
+  const h = hindsight(setup, bars([[99.5, 99.8], [99.5, 99.8], [99.6, 99.95]]), T0, freshState().cfg);
+  assert.deepEqual([h.filled, h.fillAt], [true, T0 + 2 * MIN]);
 });

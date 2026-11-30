@@ -6,6 +6,11 @@ import { economics } from './reviewer.mjs';
 
 export const FRED_MAX = 200;
 export const PAST_MAX = 100;
+// Near enough → market entry (Fred, 2026-11-30: 「如果差唔多到我個位,就市價入」): within this % of the entry = filled at market.
+// Stored in percent like maxSpreadPct (Settings); the walk divides by 100.
+export const FRED_TOL_PCT = 0.1;
+// Bumped when the fill rules change: trackFred re-walks plans an edit cancelled under the old rules once (rev 1 = tolerance).
+export const FRED_REV = 1;
 // The Past setups the review wall charts (newest by savedAt): ui/scene.mjs, the Picks wall tiles and their bar loads share this pick.
 export const FRED_CHARTS = 2;
 export const shownPast = state => [...(state?.fred?.past ?? [])].sort((a, b) => b.savedAt - a.savedAt).slice(0, FRED_CHARTS);
@@ -42,8 +47,14 @@ export function walkPlan(p, bars, cfg, now) {
     if (b.t - MIN < p.activeAfter) continue; // only bars that opened after he drew the plan
     const d = p.direction;
     if (p.status === 'pending') {
-      if (b.l > p.entry || b.h < p.entry) continue;
-      Object.assign(p, { status: 'filled', fill: p.entry, fillAt: b.t, mae: 0, mfe: 0 });
+      const tol = Math.max(0, (cfg.fredTolPct ?? FRED_TOL_PCT) / 100 || 0), near = p.entry * (1 + d * tol);
+      let fill = p.entry, fillType = 'limit';
+      // a long triggers once the low is within tol above the entry, a short once the high is within tol below it
+      if (b.l > p.entry || b.h < p.entry) {
+        if (d === 1 ? b.l > near : b.h < near) continue;
+        fill = fix(near * (1 + d * cfg.slip)); fillType = 'market';
+      }
+      Object.assign(p, { status: 'filled', fill, fillType, fillAt: b.t, mae: 0, mfe: 0 });
     }
     p.mae = fix(Math.min(p.mae, (d === 1 ? b.l - p.fill : p.fill - b.h) / p.riskUnit));
     p.mfe = fix(Math.max(p.mfe, (d === 1 ? b.h - p.fill : p.fill - b.l) / p.riskUnit));
@@ -58,10 +69,21 @@ export function trackFred(state, bars, { now, cfg = state.cfg } = {}) {
   try {
     const fred = state.fred;
     const current = Object.fromEntries(Object.entries(state.marks ?? {}).map(([s, m]) => [s, planOf(s, m, cfg, now)]).filter(([, p]) => p));
-    // shortcut: a pending plan is cancelled before its bars are walked this cycle, so a touch in the ≤ 1 cycle before an edit is lost.
+    // One-time re-walk (FRED_REV) of plans an edit cancelled under older fill rules, up to the cancel; a fill revives them.
+    if (!((fred.rev ?? 0) >= FRED_REV)) {
+      fred.plans = fred.plans.map(p => {
+        if (p.status !== 'cancelled' || !['replaced', 'removed'].includes(p.reason) || p.fillAt != null || !p.cancelledAt) return p;
+        const { reason, cancelledAt, ...q } = { ...p, status: 'pending', checkedTo: 0 };
+        walkPlan(q, bars[p.symbol] ?? [], cfg, cancelledAt);
+        return q.status === 'pending' ? p : q;
+      });
+      fred.rev = FRED_REV;
+    }
+    // Before an edit or erase cancels a pending plan, walk it up to the edit (the new marks' latest at, or now when erased).
     for (const p of fred.plans) {
       if (p.status !== 'pending' || current[p.symbol]?.id === p.id) continue;
-      Object.assign(p, { status: 'cancelled', reason: current[p.symbol] ? 'replaced' : 'removed', cancelledAt: now });
+      walkPlan(p, bars[p.symbol] ?? [], cfg, current[p.symbol]?.activeAfter ?? now);
+      if (p.status === 'pending') Object.assign(p, { status: 'cancelled', reason: current[p.symbol] ? 'replaced' : 'removed', cancelledAt: now });
     }
     const known = new Set(fred.plans.map(p => p.id));
     for (const p of Object.values(current)) if (!known.has(p.id)) fred.plans.push(p);
@@ -73,7 +95,9 @@ export function trackFred(state, bars, { now, cfg = state.cfg } = {}) {
 
 // Symbols with an open or newly drawn Fred plan: their bars are loaded without adding them to the traders' watch list.
 export const fredSymbols = state => [...new Set([
-  ...(state?.fred?.plans ?? []).filter(p => p.status === 'pending' || p.status === 'filled').map(p => p.symbol),
+  ...(state?.fred?.plans ?? []).filter(p => p.status === 'pending' || p.status === 'filled'
+    // until the one-time re-walk has run, edit-cancelled plans need their bars too
+    || (!((state.fred.rev ?? 0) >= FRED_REV) && p.status === 'cancelled' && p.reason !== 'past')).map(p => p.symbol),
   ...Object.entries(state?.marks ?? {}).filter(([s, m]) => planOf(s, m, state.cfg ?? {})).map(([s]) => s)])];
 
 export function fredSummary(plans = []) {
