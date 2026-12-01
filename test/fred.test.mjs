@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { cycle, freshState, normalize } from '../core/desk.mjs';
-import { deletePast, FRED_REV, fredSummary, fredSymbols, planOf, savePast, trackFred } from '../core/fred.mjs';
+import { deletePast, FRED_REV, fredSummary, fredStatus, fredSymbols, planOf, savePast, trackFred } from '../core/fred.mjs';
 import { applyMiss, hindsight, pickPast } from '../core/miss.mjs';
 import { MIN } from '../core/pmr.mjs';
 
@@ -239,4 +239,37 @@ test('Past setup hindsight uses the same tolerance', () => {
   const setup = { ...planOf('NVDAUSDT', marks(100, 101, 98), freshState().cfg, AT), t1: T0, tf: '1h' };
   const h = hindsight(setup, bars([[99.5, 99.8], [99.5, 99.8], [99.6, 99.95]]), T0, freshState().cfg);
   assert.deepEqual([h.filled, h.fillAt], [true, T0 + 2 * MIN]);
+});
+
+test('a closed plan keeps a snapshot of the marks at close, unaffected by later edits', () => {
+  const s = step(state(marks()), [[100.5, 101], [100.6, 101], [99.9, 100.4], [100.2, 101], [101, 102.1]]);
+  const p = s.fred.plans[0];
+  assert.equal(p.status, 'won');
+  assert.equal(p.marksAt.length, 4);
+  s.marks.NVDAUSDT[0].p1 = 50; s.marks.NVDAUSDT.pop();
+  assert.equal(p.marksAt.length, 4);
+  assert.equal(p.marksAt[0].p1, 100);
+});
+
+test('savePast keeps marksAt including en/sl/tp', () => {
+  const s = state(marks());
+  const p = savePast(s, 'NVDAUSDT', AT + MIN);
+  assert.deepEqual(p.marksAt.map(m => m.type).sort(), ['en', 'ob', 'sl', 'tp']);
+  assert.equal(s.marks.NVDAUSDT.length, 1);
+  s.marks.NVDAUSDT[0].p1 = 7;
+  assert.equal(p.marksAt.find(m => m.type === 'ob').p1, 1);
+});
+
+test('fredStatus: none / partial / pending / filled and past count', () => {
+  const s = state([]);
+  assert.deepEqual(fredStatus(s, 'NVDAUSDT'), { coming: 'none', past: 0 });
+  s.marks.NVDAUSDT = marks().slice(0, 2);
+  assert.equal(fredStatus(s, 'NVDAUSDT').coming, 'partial');
+  s.marks.NVDAUSDT = marks();
+  step(s, [[100.5, 101]]);
+  assert.equal(fredStatus(s, 'NVDAUSDT').coming, 'pending');
+  step(s, [[100.5, 101], [100.6, 101], [99.9, 100.4]]);
+  assert.equal(fredStatus(s, 'NVDAUSDT').coming, 'filled');
+  savePast(s, 'NVDAUSDT', T0 + 5 * MIN);
+  assert.deepEqual(fredStatus(s, 'NVDAUSDT'), { coming: 'none', past: 1 });
 });
