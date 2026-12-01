@@ -288,13 +288,20 @@ test('fredStatus with all three drawn: closed after won / lost, pending before t
   assert.equal(fredStatus(l, 'NVDAUSDT').coming, 'closed');
   // SL on the target side: no plan can form
   assert.equal(fredStatus(state(marks(100, 101, 102)), 'NVDAUSDT').coming, 'invalid');
-  // a filled plan whose marks he erased: the label follows the marks (the plan still runs, east wall)
+  // a filled plan whose marks he erased stays 'filled': the trade keeps running (invariant 14)
   const f = step(state(marks()), [[100.5, 101], [100.6, 101], [99.9, 100.4]]);
   assert.equal(fredStatus(f, 'NVDAUSDT').coming, 'filled');
   f.marks.NVDAUSDT = marks().filter(m => m.type !== 'tp');
-  assert.equal(fredStatus(f, 'NVDAUSDT').coming, 'partial');
+  assert.equal(fredStatus(f, 'NVDAUSDT').coming, 'filled');
   f.marks.NVDAUSDT = [];
-  assert.equal(fredStatus(f, 'NVDAUSDT').coming, 'none');
+  assert.equal(fredStatus(f, 'NVDAUSDT').coming, 'filled');
+  // a pending plan whose marks he erased follows the marks (the next cycle cancels it)
+  const q = step(state(marks()), [[100.5, 101]]);
+  assert.equal(fredStatus(q, 'NVDAUSDT').coming, 'pending');
+  q.marks.NVDAUSDT = marks().filter(m => m.type !== 'tp');
+  assert.equal(fredStatus(q, 'NVDAUSDT').coming, 'partial');
+  q.marks.NVDAUSDT = [];
+  assert.equal(fredStatus(q, 'NVDAUSDT').coming, 'none');
   // the same three marks back after a Past save (Ctrl+Z): that plan stays cancelled
   const c = state(marks());
   step(c, [[100.5, 101]]);

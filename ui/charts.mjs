@@ -42,6 +42,7 @@ export function drawCandles(ctx, box, bars, { lines = [], zones = [], marks = []
   ctx.fillStyle = C.bg; ctx.fillRect(x, y, w, h);
   if (!bars?.length) {
     ctx.fillStyle = C.text; ctx.font = `${font}px ${FONT}`; ctx.fillText(empty, x + 10, y + h / 2);
+    if (title) { ctx.fillStyle = '#e2e8f0'; ctx.font = `600 ${font}px ${FONT}`; ctx.fillText(title, x + 8, y + font * 1.25); }
     ctx.restore(); return;
   }
   const pad = { l: 6, r: font * 5, t: font * 1.8, b: font * 1.6 };

@@ -147,11 +147,13 @@ export function deletePast(state, id) {
 }
 
 // Chart-review status of a symbol from its marks: the Coming plan of the drawn en / sl / tp ('pending' until the next cycle
-// adds it, 'filled', 'closed' once won / lost, 'cancelled', 'invalid' = SL on the target side), 'partial' / 'none' while
-// they are not all drawn (also for an open plan whose marks he erased), and the Past count.
+// adds it, 'filled', 'closed' once won / lost, 'cancelled', 'invalid' = SL on the target side). While they are not all
+// drawn: 'filled' if a filled plan of the symbol still runs (invariant 14, controller ruling 2026-11-30), else 'partial' /
+// 'none' by marks (a pending plan whose marks he erased is cancelled next cycle). Plus the Past count.
 export function fredStatus(state, symbol) {
   const marks = state.marks?.[symbol] ?? [], drawn = ['en', 'sl', 'tp'].filter(t => latest(marks, t)).length;
-  let coming = drawn ? 'partial' : 'none';
+  const running = (state.fred?.plans ?? []).some(p => p.symbol === symbol && p.status === 'filled');
+  let coming = running ? 'filled' : drawn ? 'partial' : 'none';
   if (drawn === 3) {
     const p = planOf(symbol, marks, state.cfg ?? {}), q = p && (state.fred?.plans ?? []).find(x => x.id === p.id);
     coming = !p ? 'invalid' : !q ? 'pending' : q.status === 'won' || q.status === 'lost' ? 'closed' : q.status;
