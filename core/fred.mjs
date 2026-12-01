@@ -29,9 +29,14 @@ const snapshot = marks => structuredClone((marks ?? []).filter(m => !m?.auto));
 // Latest mark of a type by draw time; ties keep array order (the wall draws the last one).
 const latest = (list, type) => list.filter(m => m && m.type === type && Number.isFinite(m.p1)).sort((a, b) => (a.at ?? 0) - (b.at ?? 0)).at(-1);
 
-// The current plan on one symbol, or null when the three marks are not all there or do not form a long / short.
-export function planOf(symbol, marks, cfg, now = Date.now()) {
-  const list = Array.isArray(marks) ? marks : [];
+// Coming / Past is chosen before drawing (Fred, 2026-12-01): en / sl / tp drawn in Past mode carry mode 'past'.
+const isPast = m => m?.mode === 'past';
+const comingMarks = marks => (Array.isArray(marks) ? marks : []).filter(m => !isPast(m));
+
+// The current Coming plan on one symbol (Past-mode marks ignored), or null when the three marks are not all there or do
+// not form a long / short.
+export const planOf = (symbol, marks, cfg, now = Date.now()) => levels(symbol, comingMarks(marks), cfg, now);
+function levels(symbol, list, cfg, now) {
   const [en, sl, tp] = ['en', 'sl', 'tp'].map(t => latest(list, t));
   if (!en || !sl || !tp) return null;
   const d = Math.sign(tp.p1 - en.p1);
@@ -135,12 +140,13 @@ export function fredSummary(plans = []) {
     open: plans.filter(p => p.status === 'filled').length, pending: plans.filter(p => p.status === 'pending').length };
 }
 
-// Past setups: a plan that already happened. Snapshot it, drop its three marks, never count it in his record or walk it.
+// Past setups: a plan that already happened, from his Past-mode en / sl / tp (the wall saves them once all three are drawn).
+// Snapshot it, drop its three marks, never count it in his record or walk it.
 export function savePast(state, symbol, now = Date.now()) {
-  const marks = state.marks?.[symbol] ?? [];
-  const p = planOf(symbol, marks, state.cfg, now);
+  const marks = state.marks?.[symbol] ?? [], past = marks.filter(isPast);
+  const p = levels(symbol, past, state.cfg, now);
   if (!p) return null;
-  const [en, sl, tp] = ['en', 'sl', 'tp'].map(t => latest(marks, t));
+  const [en, sl, tp] = ['en', 'sl', 'tp'].map(t => latest(past, t));
   const marksAt = snapshot(marks); // before the three are removed
   const fred = state.fred ??= { plans: [], past: [] };
   for (const q of fred.plans) if (q.id === p.id && q.status !== 'cancelled') Object.assign(q, { status: 'cancelled', reason: 'past', cancelledAt: now });
@@ -164,7 +170,7 @@ export function deletePast(state, id) {
 // drawn: 'filled' if a filled plan of the symbol still runs (invariant 14, controller ruling 2026-11-30), else 'partial' /
 // 'none' by marks (a pending plan whose marks he erased is cancelled next cycle). Plus the Past count.
 export function fredStatus(state, symbol) {
-  const marks = state.marks?.[symbol] ?? [], drawn = ['en', 'sl', 'tp'].filter(t => latest(marks, t)).length;
+  const marks = comingMarks(state.marks?.[symbol]), drawn = ['en', 'sl', 'tp'].filter(t => latest(marks, t)).length;
   const running = (state.fred?.plans ?? []).some(p => p.symbol === symbol && p.status === 'filled');
   let coming = running ? 'filled' : drawn ? 'partial' : 'none';
   if (drawn === 3) {
