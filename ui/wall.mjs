@@ -7,7 +7,7 @@
 // FRED_REJECT and replayed by the postmortem like any other decline.
 // Chart candles come from Aster klines for display only. The scanner and paper fills keep using completed 1m bars.
 import { chartBars } from '../core/aster.mjs';
-import { shownPast } from '../core/fred.mjs';
+import { fredStatus, shownPast } from '../core/fred.mjs';
 import { FIB, fibLevel, latestMss } from '../core/reviewer.mjs';
 import { C, FONT, fmt, pct, statusColor } from './charts.mjs';
 import * as zh from './zh.mjs';
@@ -490,7 +490,7 @@ export function createChartWall(root, api) {
   root.innerHTML = `
     <div class="cw-top"><h2>心水牆</h2><span class="muted" data-sub></span><button data-close title="Esc">✕ 返去 desk</button></div>
     <div class="cw-tools" role="toolbar" aria-label="畫圖工具">
-      ${TOOLS.map(([k, l, s]) => `<button data-tool="${k}" aria-pressed="false">${l}<kbd>${s}</kbd></button>${k === 'tp' ? `<button data-past disabled title="${HINT.past}">存做 Past setup</button>` : ''}`).join('')}
+      ${TOOLS.map(([k, l, s]) => `<button data-tool="${k}" aria-pressed="false">${l}<kbd>${s}</kbd></button>${k === 'tp' ? `<button data-past disabled title="${HINT.past}">存做 Past setup</button><span class="muted" data-coming aria-live="polite"></span>` : ''}`).join('')}
       <span class="sep"></span><button data-dir="bull" class="on" aria-pressed="true">Bull<kbd>B</kbd></button><button data-dir="bear" class="bear" aria-pressed="false">Bear</button>
       <span class="sep"></span><button data-do="auto" title="揀咗嗰個 chart 而家睇到嘅範圍">自動 FVG / swings<kbd>A</kbd></button>
       <button data-do="layer" aria-pressed="false" title="PMR 同 SMC Trader 自己畫嘅：1H 形態、15m POI、5m FVG、SMC zone / sweep / 結構位、入場、SL、TP">Trader 畫嘅嘢<kbd>G</kbd></button>
@@ -526,14 +526,19 @@ export function createChartWall(root, api) {
     setActive(sym) {
       active = sym;
       for (const el of grid.querySelectorAll('.cw-tile')) el.classList.toggle('on', el.dataset.sym === sym);
-      pastBtn();
+      pastBtn(); comingLabel();
     },
     addMark(sym, m) { commit(sym, [...marksOf(sym).filter(o => !(LEVELS.has(m.type) && o.type === m.type)), { ...m, id: uid(), at: Date.now() }]); },
     removeMark(sym, id) { commit(sym, marksOf(sym).filter(m => m.id !== id)); },
   };
   // 存做 Past setup is only live when the active symbol has all three of Fred's level marks and no save is running.
   function pastBtn() { $('[data-past]').disabled = !!api.pastBusy?.() || !(active && ['en', 'sl', 'tp'].every(t => marksOf(active).some(m => m.type === t))); }
-  function redraw(sym) { if (sym) charts[sym]?.draw(); else for (const c of Object.values(charts)) c.draw(); headers(); pastBtn(); }
+  // Coming / Past label of the active symbol (Fred 2026-11-30: 「整個coming/past標籤」), refreshed with the button.
+  function comingLabel() {
+    const f = active && fredStatus(api.state(), active);
+    $('[data-coming]').textContent = f ? `Coming · ${zh.COMING[f.coming]}${f.past ? ` · Past ×${f.past}` : ''}` : '';
+  }
+  function redraw(sym) { if (sym) charts[sym]?.draw(); else for (const c of Object.values(charts)) c.draw(); headers(); pastBtn(); comingLabel(); }
 
   function traderNote(sym) {
     const st = api.state(), s = api.scan()[sym] ?? tiles().find(p => p.symbol === sym);

@@ -5,13 +5,13 @@ import { store, update } from '../core/github.mjs';
 import { PMR_DEFAULT, PMR_PRESETS, Scanner } from '../core/pmr.mjs';
 import { coach, digest, weeks } from '../core/digest.mjs';
 import { filterReport } from '../core/postmortem.mjs';
-import { deletePast, fredSummary, fredSymbols, savePast, shownPast } from '../core/fred.mjs';
+import { deletePast, fredSummary, fredSymbols, savePast } from '../core/fred.mjs';
 import { analyzePast, applyMiss, pickPast } from '../core/miss.mjs';
 import { loadPosture } from '../core/regime.mjs';
-import { analyzeTrade, applyReview, pickReview } from '../core/review.mjs';
+import { analyzeTrade, applyReview, drawStats, pickReview } from '../core/review.mjs';
 import { features, learn, ruleKey, ruleLabel } from '../core/reviewer.mjs';
 import { C, ago, drawCandles, fmt, hhmm, money, pct, tradeOverlay } from './charts.mjs';
-import { DESKS, createWorld } from './scene.mjs';
+import { DESKS, createWorld, fredCharts } from './scene.mjs';
 import * as zh from './zh.mjs';
 import { createChartWall } from './wall.mjs';
 import { SMC_ADJ, SMC_SOURCE, smcCore, withSmc } from '../core/smc.mjs';
@@ -48,7 +48,7 @@ const world = createWorld($('#scene'), {
   onPick(id, uv) {
     if (id === 'board') { openWall(world.boardAt(uv)); return; }
     if (id === 'reviews') { const t = world.reviewAt(uv); if (t?.startsWith('fred:')) { openWall(t.slice(5)); return; } open(t ? `review:${t}` : 'reviewer', 'reviews'); return; }
-    if (id === 'positions') { open(world.positionsAt(uv) ?? 'trader', 'positions'); return; }
+    if (id === 'positions') { const t = world.positionsAt(uv); if (t?.startsWith('fred:')) { openWall(t.slice(5)); return; } open(t ?? 'trader', 'positions'); return; }
     const to = { positions: 'trader', rules: 'reviewer' }[id];
     open(to ?? id, to ? id : undefined);
   },
@@ -131,13 +131,16 @@ function openWall(sym) {
   wall.show(sym);
 }
 
-// 1h bars around each recent Past setup for its review-wall chart: one attempt per setup id per page load, no retry.
+// 1h bars around each charted Past setup ([t1 − 48 h, t1 + 24 h]) and closed plan ([fill − 48 h, exit + 24 h]) for its
+// review-wall chart (fredCharts): one attempt per id per page load, no retry.
 const pastBars = {}, pastTried = new Set();
 function loadPastBars() {
-  for (const p of shownPast(state)) {
-    if (pastTried.has(p.id)) continue;
+  for (const p of fredCharts(state)) {
+    const win = p.kind === 'past' ? [p.t1 - 48 * 3600e3, p.t1 + 24 * 3600e3]
+      : p.fillAt && p.exitAt ? [p.fillAt - 48 * 3600e3, p.exitAt + 24 * 3600e3] : null;
+    if (!win || pastTried.has(p.id)) continue;
     pastTried.add(p.id);
-    asterGet(`/fapi/v1/${state.cfg.pmrSource === 'mark' ? 'markPriceKlines' : 'klines'}`, { symbol: p.symbol, interval: '1h', startTime: p.t1 - 48 * 3600e3, endTime: p.t1 + 24 * 3600e3, limit: 100 })
+    asterGet(`/fapi/v1/${state.cfg.pmrSource === 'mark' ? 'markPriceKlines' : 'klines'}`, { symbol: p.symbol, interval: '1h', startTime: win[0], endTime: win[1], limit: 1500 })
       .then(rows => { pastBars[p.id] = rows.map(k => ({ t: +k[0], o: +k[1], h: +k[2], l: +k[3], c: +k[4] })).filter(b => b.c > 0); render(); }).catch(() => {});
   }
 }
@@ -532,6 +535,28 @@ function pastBlock() {
     <p class="muted">用今日嘅規則同 preset 重行（${esc(s.preset)}）；SMC ${s.smcRaw ? 'raw' : '跟 crypto Reviewer'}</p>
     <p>PMR 最常卡：${top(m => m.pmr.verdict)} · SMC 最常卡：${top(m => m.smc.verdict)}${done.length < 10 ? ' · 樣本太細' : ''}</p>`;
 }
+// 你嘅畫圖 (Fred 2026-11-30: 「點簡OB, FVG, 點放target 同SL」): trade reviews of closed plans and resolved Past setups
+// (core/review.mjs), newest exit first, then drawStats over the good reviews.
+function drawBlock() {
+  const hindR = p => p.miss && !p.miss.error ? p.miss.hind : null;
+  const items = [...(state.fred?.plans ?? []).filter(p => p.status === 'won' || p.status === 'lost').map(p => ({ p, exitAt: p.exitAt, res: `${zh.fredSt(p)} ${r2(p.r)}` })),
+    ...(state.fred?.past ?? []).filter(p => ['target', 'stop'].includes(hindR(p)?.result)).map(p => ({ p, exitAt: hindR(p).exitAt, res: `Past · 事後 ${zh.hindZh(hindR(p))}` }))]
+    .sort((a, b) => b.exitAt - a.exitAt);
+  if (!items.length) return '';
+  const num = (v, unit = '') => v == null ? '—' : `${v}${unit}`;
+  const rows = items.slice(0, 12).map(({ p, exitAt, res }) => { const rv = p.review, wait = zh.reviewSt(rv, exitAt);
+    return `<tr><td>${esc(p.symbol.replace('USDT', ''))} ${zh.side(p.direction)}</td><td>${esc(res)}</td>
+    ${wait ? `<td colspan="5" class="muted">${esc(wait)}</td>` : `<td>${esc(zh.zoneZh(rv.zone))}</td><td>${esc(num(rv.sl?.atr))}</td><td>${esc(num(rv.tp?.r, 'R'))}</td>
+    <td>${esc(num(rv.tp?.mfePct, '%'))}</td><td>${esc((rv.verdicts ?? []).join('；') || '—')}</td>`}</tr>`; });
+  const S = drawStats(items.map(x => x.p)), pc = v => v == null ? '—' : `${Math.round(v * 100)}%`;
+  const side = (label, o) => `${label} ${o.n}：SL ${num(o.slAtr)} ATR · Target ${num(o.tpR, 'R')} · zone 闊 ${num(o.zoneWidthAtr)} ATR · 入 zone ${num(o.depthPct, '%')}`;
+  const grp = g => Object.entries(g).map(([k, v]) => `${esc(k)} ${v.n} 單 勝率 ${pc(v.winRate)}`).join(' · ') || '—';
+  return `<h3>你嘅畫圖 · zone / SL / Target 覆盤</h3>
+    ${table(['股票', '結果', 'Zone 類型 / 時框 / 闊度', 'SL ATR', 'Target R', 'MFE %', '結論'], rows)}
+    ${S.n ? `<p>${esc(side('贏', S.byOutcome.won))}<br>${esc(side('輸', S.byOutcome.lost))}</p>
+    <p>蝕單入面：俾人掃 stop ${pc(S.huntedRate)} · 去到 Target 八成先折返 ${pc(S.reversedRate)}<br>按 zone：${grp(S.byZone)}<br>按時框：${grp(S.byTf)}</p>` : ''}
+    <p class="muted">分析咗 ${S.n} 單${S.n < 10 ? ' · 樣本太細，未算結論' : ''}。ATR = 入場前 14 支 1h；只係記錄，唔會改 Trader。</p>`;
+}
 function fredBlock() {
   const plans = state.fred?.plans ?? [], f = fredSummary(plans);
   const rows = plans.slice(-8).reverse().map(p => `<tr><td>${esc(p.symbol.replace('USDT', ''))}</td><td>${zh.side(p.direction)}</td><td>${esc(zh.fredSt(p))}</td>
@@ -540,7 +565,7 @@ function fredBlock() {
     <p>${f.closed ? `平咗 ${f.closed} 單 · 勝率 ${Math.round(f.winRate * 100)}% · 合共 ${r2(f.totalR)}` : '未有完咗嘅 plan'} · 入咗 ${f.open} · 等入場 ${f.pending}${f.closed && f.closed < 20 ? ' · 樣本太細，未算結論' : ''}</p>
     ${state.fred?.error ? `<p class="warn">${esc(state.fred.error)}</p>` : ''}
     ${table(['股票', '方向', '狀態', 'R:R', 'R'], rows)}
-    <p class="muted">喺心水牆畫齊 N / S / T 就算一個 plan。R 同 PMR Trader 一樣計埋手續費同滑價（乾淨 stop ≈ −1R），可以直接比較。只係記錄，唔會落單。</p>${pastBlock()}`;
+    <p class="muted">喺心水牆畫齊 N / S / T 就算一個 plan。R 同 PMR Trader 一樣計埋手續費同滑價（乾淨 stop ≈ −1R），可以直接比較。只係記錄，唔會落單。</p>${pastBlock()}${drawBlock()}`;
 }
 function digestPanel(arg = '') {
   const [acct, wk] = arg.includes('|') ? arg.split('|') : ['pmr', arg];

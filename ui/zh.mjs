@@ -56,6 +56,15 @@ export const hindZh = h => h?.result === 'target' ? (Number.isFinite(h.r) ? `${h
   : h?.filled === false ? '未入到價' : h?.filled ? '入咗，未有結果' : '未有結果';
 export const liveZh = s => { const m = /^(\w+): (.*)$/s.exec(s ?? ''); return s === 'entered' ? '入咗' : m ? `${dec(m[1][0].toUpperCase() + m[1].slice(1))}：${rsn(m[2])}` : '冇紀錄'; };
 export const side = d => (d === 1 || d === 'L' ? 'Long' : 'Short');
+// Coming / Past label on the Picks wall toolbar (core/fred.mjs fredStatus().coming).
+export const COMING = { none: '未畫', partial: '未畫齊', pending: '等入場', filled: '入咗' };
+// Trade review (core/review.mjs) of a closed plan / resolved Past setup: null when a good review is there, else its status.
+// pickReview waits until exit + 24 h (the stop-hunt window), and retries an error after 30 min.
+export const REVIEW_ST = { wait: '平倉 24 粒鐘後分析', busy: '分析緊…', error: '分析失敗，30 分鐘後再試' };
+export const reviewSt = (rv, exitAt, now = Date.now()) => rv?.error ? REVIEW_ST.error : rv ? null : now < exitAt + 864e5 ? REVIEW_ST.wait : REVIEW_ST.busy;
+// review.zone: object, null (entry outside his OB / FVG) or 'unknown' (no marks snapshot).
+export const zoneZh = z => z && typeof z === 'object' ? `${String(z.type).toUpperCase()} ${z.tf ?? ''} · ${z.widthAtr ?? '—'} ATR 闊`
+  : z === 'unknown' ? '冇標記紀錄' : '唔喺你個 zone';
 
 export const REC = { NEW_ENTRY_ALLOWED: '可以開新倉', REDUCE_ONLY: '只減唔加', CASH_PRIORITY: '現金優先' };
 export const rec = r => REC[r] ?? String(r ?? '—').replaceAll('_', ' ');
