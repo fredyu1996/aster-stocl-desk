@@ -64,6 +64,8 @@ export function closeManual(state, id, { price, at, now = Date.now() } = {}) {
   if (p?.status !== 'filled' || !(price > 0) || !Number.isFinite(t) || t < p.fillAt || t > now) return false;
   const exit = fix(price * (1 - p.direction * cfg.slip));
   Object.assign(p, { status: 'closed', reason: 'manual', exit, exitAt: t, r: rOf(p, exit, cfg), marksAt: snapshot(state.marks?.[p.symbol]) });
+  // the walk's MAE / MFE already include bars after his close: drop them (the review reads fill → exit bars instead)
+  if (p.checkedTo > t) Object.assign(p, { mae: null, mfe: null });
   return true;
 }
 

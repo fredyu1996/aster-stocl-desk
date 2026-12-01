@@ -319,3 +319,18 @@ test('pickReview picks a manual close 24 h after its exit', () => {
   assert.equal(pickReview(st, T0 + DAY - 1), null);
   assert.equal(pickReview(st, T0 + DAY).id, 'm');
 });
+
+test('a manual close reads MAE / MFE from the bars fill → exit, never the walk values', () => {
+  const over = { ...base(), [T0 + H]: [100.5, 101.7], [T0 + 30 * H]: [90, 110] }; // a later spike after the exit
+  const r = review(manual({ mfe: 9.5, mae: -3 }), over);
+  assert.equal(r.tp.mfePct, 85);
+  assert.equal(r.sl.maeR, -1.05); // the stop-minute low 98.9 inside fill → exit: (98.9 − 100) / 1.05
+  assert.ok(r.verdicts.includes('你手動平倉：R -0.52，MFE 去到 Target 嘅 85%'));
+});
+
+test('drawStats: hunted / reversed rates count stop exits only, never manual losses', () => {
+  const rv = (hunted, rev) => ({ sl: { hunted, pastStopAtr: hunted ? 0.5 : null }, tp: { reachedThenReversed: rev }, zone: null });
+  const S = drawStats([plan({ review: rv(true, true) }), manual({ review: rv(false, false) }), manual({ id: 'm2', review: rv(false, false) })]);
+  assert.deepEqual([S.coming.byOutcome.lost.n, S.coming.huntedRate, S.coming.reversedRate], [3, 1, 1]);
+  assert.deepEqual([drawStats([manual({ review: rv(false, false) })]).coming.huntedRate], [null]);
+});

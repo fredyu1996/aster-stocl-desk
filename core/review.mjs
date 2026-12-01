@@ -111,14 +111,15 @@ export function reviewTrade(item, { bars1m = [] } = {}) {
   const sl = {
     atr: round(perAtr(Math.abs(entry - item.stop)), 2), pct: round(Math.abs(entry - item.stop) / entry * 100, 2),
     beyondSwing: swing == null ? null : d * (swing - item.stop) > 0 ? 'swing' : 'inside',
-    maeR: item.mae ?? round(d * (worst - fill) / risk, 2), hunted: !!hunt, huntedAfterH: hunt ? round((hunt.t - exitT) / H, 1) : null,
+    maeR: (manual ? null : item.mae) ?? round(d * (worst - fill) / risk, 2), hunted: !!hunt, huntedAfterH: hunt ? round((hunt.t - exitT) / H, 1) : null,
     pastStopAtr: hunt ? round(perAtr(Math.max(0, d * (item.stop - (d === 1 ? lowest(between) : highest(between))))), 2) : null,
   };
 
   // Target: at an opposing confirmed swing or one of his liq marks (± LIQ_ATR × ATR); MFE as % of the target distance.
   const tol = LIQ_ATR * (atr ?? 0), pools = [...(d === 1 ? sw.highs : sw.lows), ...marks.filter(m => m.type === 'liq').map(m => m.p1)];
-  // The walk's own MFE (R × riskUnit) when the plan has one; else from the bars fill → exit (Past setups).
-  const mfeDist = typeof item.mfe === 'number' && Number.isFinite(item.riskUnit) ? item.mfe * item.riskUnit : d * (best - fill);
+  // The walk's own MFE (R × riskUnit) when the plan has one; else from the bars fill → exit (Past setups, manual closes:
+  // the walk may have run past his close).
+  const mfeDist = !manual && typeof item.mfe === 'number' && Number.isFinite(item.riskUnit) ? item.mfe * item.riskUnit : d * (best - fill);
   const mfePct = round(Math.abs(item.target - fill) ? mfeDist / Math.abs(item.target - fill) * 100 : null, 1);
   const tp = {
     r: round(tpDist / Math.abs(entry - item.stop), 2), atr: round(perAtr(tpDist), 2),
@@ -149,11 +150,12 @@ export function drawStats(items = []) {
   return { n: ok.length, coming: kindStats(coming), past: kindStats(ok.filter(i => i.kind === 'past')) };
 }
 function kindStats(items) {
-  const rows = items.map(i => ({ won: outcome(i) === 'won', r: i.review }));
+  const rows = items.map(i => ({ won: outcome(i) === 'won', stop: i.status !== 'closed', r: i.review }));
   const avg = xs => { const v = xs.filter(Number.isFinite); return v.length ? round(v.reduce((s, x) => s + x, 0) / v.length, 3) : null; };
   const side = list => ({ n: list.length, slAtr: avg(list.map(x => x.r.sl?.atr)), tpR: avg(list.map(x => x.r.tp?.r)),
     zoneWidthAtr: avg(list.map(x => x.r.zone?.widthAtr)), depthPct: avg(list.map(x => x.r.zone?.depthPct)) });
-  const lost = rows.filter(x => !x.won), rate = k => lost.length ? round(k / lost.length, 3) : null;
+  // hunted / reversed only happen after a stop: their rates are over stop exits, manual losses left out
+  const lost = rows.filter(x => !x.won), stops = lost.filter(x => x.stop), rate = k => stops.length ? round(k / stops.length, 3) : null;
   const group = key => {
     const out = {};
     for (const x of rows.filter(x => x.r.zone && typeof x.r.zone === 'object')) (out[key(x.r.zone)] ??= []).push(x);
@@ -161,7 +163,7 @@ function kindStats(items) {
   };
   return {
     n: rows.length, byOutcome: { won: side(rows.filter(x => x.won)), lost: side(lost) },
-    huntedRate: rate(lost.filter(x => tightHunt(x.r.sl)).length), reversedRate: rate(lost.filter(x => x.r.tp?.reachedThenReversed).length),
+    huntedRate: rate(stops.filter(x => tightHunt(x.r.sl)).length), reversedRate: rate(stops.filter(x => x.r.tp?.reachedThenReversed).length),
     byZone: { OB: { n: 0, winRate: null }, FVG: { n: 0, winRate: null }, ...group(z => z.type.toUpperCase()) }, byTf: group(z => z.tf),
   };
 }

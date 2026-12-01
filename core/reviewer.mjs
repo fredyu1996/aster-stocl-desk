@@ -62,7 +62,7 @@ export function markCheck(plan, marks) {
   const ranges = [plan.poi, plan.fvg].filter(r => r && Number.isFinite(r.lo) && Number.isFinite(r.hi));
   const withIds = zones.filter(m => m.dir === side && ranges.some(r => zone(m).lo <= r.hi && zone(m).hi >= r.lo)).map(m => m.id);
   // Fred's own SL / target (latest of each before the signal): recorded for review, never used for the trade.
-  const level = type => mine.filter(m => m.type === type && Number.isFinite(m.p1)).sort((a, b) => (a.at ?? a.t1) - (b.at ?? b.t1)).at(-1)?.p1 ?? null;
+  const level = type => mine.filter(m => m.type === type && m.mode !== 'past' && Number.isFinite(m.p1)).sort((a, b) => (a.at ?? a.t1) - (b.at ?? b.t1)).at(-1)?.p1 ?? null;
   // His latest Fibonacci drawn entirely before the signal: where the trader's entry sits as a retracement of that leg (record only).
   const fm = mine.filter(m => m.type === 'fib' && Number.isFinite(m.p1) && Number.isFinite(m.p2) && m.p1 !== m.p2 && (m.t2 ?? m.t1) <= plan.signalAt)
     .sort((a, b) => (a.at ?? a.t1) - (b.at ?? b.t1)).at(-1);

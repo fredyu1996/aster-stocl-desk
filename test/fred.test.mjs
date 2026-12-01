@@ -420,3 +420,14 @@ test('fredStatus reads only Coming marks: Past marks drawn → none / partial', 
   assert.equal(fredStatus(state([...pastSet(200, 199, 205), marks()[0]]), 'NVDAUSDT').coming, 'partial');
   assert.equal(fredStatus(state([...pastSet(200, 199, 205), ...marks()]), 'NVDAUSDT').coming, 'pending');
 });
+
+test('closeManual before the last walked bar drops the walk MAE / MFE (they include bars after the close)', () => {
+  const s = step(state(marks()), [[100.5, 101], [100.6, 101], [99.9, 100.4], [100.2, 101.9]]); // spike after the fill
+  const p = s.fred.plans[0];
+  assert.ok(p.mfe > 1.5 && p.checkedTo === T0 + 3 * MIN, `mfe ${p.mfe}`);
+  assert.equal(closeManual(s, p.id, { price: 100.3, at: T0 + 2 * MIN, now: T0 + 4 * MIN }), true);
+  assert.deepEqual([p.mfe, p.mae], [null, null]);
+  const q = filledLong().fred.plans[0], s2 = filledLong();
+  closeManual(s2, s2.fred.plans[0].id, { price: 100.3, at: s2.fred.plans[0].checkedTo, now: T0 + 4 * MIN });
+  assert.deepEqual([s2.fred.plans[0].mfe, s2.fred.plans[0].mae], [q.mfe, q.mae], 'closed at the last walked bar: kept');
+});

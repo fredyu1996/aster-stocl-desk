@@ -466,3 +466,12 @@ test('a proposal Fred rejects on the picks wall is its own postmortem filter', (
   const decisions = [{ id: 'x', t: T0, status: 'Declined', reason: 'FRED_REJECT', plan: plan(), post: { done: true, filled: true, r: 1.5, outcome: 'MISSED_OPPORTUNITY' } }];
   assert.equal(filterReport(decisions)[0].filter, 'Fred rejected');
 });
+
+test("markCheck's record-only copy of Fred's en / sl / tp ignores Past-mode marks", () => {
+  const lv = (type, p1, at, over = {}) => mk({ type, t1: T0 - 30 * MIN, p1, at, ...over });
+  const marks = [lv('en', 99, T0 - 20 * MIN), lv('sl', 98, T0 - 20 * MIN), lv('tp', 103, T0 - 20 * MIN),
+    lv('en', 50, T0 - 5 * MIN, { mode: 'past' }), lv('sl', 40, T0 - 5 * MIN, { mode: 'past' }), lv('tp', 60, T0 - 5 * MIN, { mode: 'past' })];
+  const r = markCheck(plan(), marks);
+  assert.deepEqual([r.summary.en, r.summary.sl, r.summary.tp], [99, 98, 103]);
+  assert.deepEqual([markCheck(plan(), marks.slice(3)).summary.en, markCheck(plan(), marks.slice(3)).veto], [null, null]);
+});
