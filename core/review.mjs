@@ -42,7 +42,14 @@ function swings(bars1m, at) {
 
 const outcome = item => item.status === 'won' || item.status === 'lost' ? item.status
   : ({ target: 'won', stop: 'lost' })[item.miss?.hind?.result] ?? null;
-const drawnBy = (marks, at) => (marks ?? []).filter(m => m && (m.at ?? -Infinity) <= at).sort((a, b) => (a.at ?? -Infinity) - (b.at ?? -Infinity));
+// Fred's hand-drawn marks he could have seen at `at` (auto marks never count, invariant 7), oldest drawn first. A Coming
+// plan's marks count when drawn (`at`) by then; a Past setup's are drawn in hindsight, so they count by chart time
+// (min(t1, t2) <= at). No `at` / `t1` = before.
+const seen = (item, at) => (item.marksAt ?? []).filter(m => m && !m.auto
+  && (item.kind === 'past' ? Math.min(m.t1 ?? -Infinity, m.t2 ?? m.t1 ?? -Infinity) : m.at ?? -Infinity) <= at)
+  .sort((a, b) => (a.at ?? -Infinity) - (b.at ?? -Infinity));
+// Lowest low / highest high of bars (a loop: spread would overflow on very long holds).
+const lowest = bars => bars.reduce((x, b) => Math.min(x, b.l), Infinity), highest = bars => bars.reduce((x, b) => Math.max(x, b.h), -Infinity);
 
 export function reviewTrade(item, { bars1m = [] } = {}) {
   const result = outcome(item), hind = item.miss?.hind;
@@ -51,25 +58,34 @@ export function reviewTrade(item, { bars1m = [] } = {}) {
   const d = item.direction, entry = item.entry, fill = item.fill ?? entry;
   const risk = item.riskUnit ?? Math.abs(entry - item.stop), tpDist = Math.abs(item.target - entry);
   const atr = atr1h(bars1m, fillT), perAtr = x => atr ? x / atr : null;
-  const marks = drawnBy(item.marksAt, fillT), sw = swings(bars1m, fillT);
+  const marks = seen(item, fillT), sw = swings(bars1m, fillT);
   const during = bars1m.filter(b => b.t >= fillT && b.t <= exitT); // includes the fill bar, like walkPlan's MAE / MFE
-  const worst = during.length ? (d === 1 ? Math.min(...during.map(b => b.l)) : Math.max(...during.map(b => b.h))) : fill;
-  const best = during.length ? (d === 1 ? Math.max(...during.map(b => b.h)) : Math.min(...during.map(b => b.l))) : fill;
+  const worst = during.length ? (d === 1 ? lowest(during) : highest(during)) : fill;
+  const best = during.length ? (d === 1 ? highest(during) : lowest(during)) : fill;
 
   // Zone: same-direction OB / FVG holding the entry, latest drawn; else the latest one holding it.
   const holding = marks.filter(m => (m.type === 'ob' || m.type === 'fvg') && Number.isFinite(m.p2) && Math.min(m.p1, m.p2) <= entry && entry <= Math.max(m.p1, m.p2));
   const zm = holding.filter(m => m.dir === (d === 1 ? 'bull' : 'bear')).at(-1) ?? holding.at(-1);
-  let zone = null;
+  // No snapshot (plans closed before marksAt existed): zone unknown, not "outside his zones".
+  let zone = item.marksAt == null ? 'unknown' : null;
   if (zm) {
     const lo = Math.min(zm.p1, zm.p2), hi = Math.max(zm.p1, zm.p2), w = hi - lo;
     const near = d === 1 ? hi : lo, far = d === 1 ? lo : hi;
-    // Zone end = close of its last chart bar (a drag can go either way, so the later of t1 / t2).
-    const end = Math.max(zm.t1, zm.t2 ?? zm.t1) + tfMs(zm.tf);
+    // Re-entries count only after price first left the zone: from the first 1m bar after the origin candle
+    // (min(t1, t2) + tf; the box's right edge is ignored, Fred drags boxes forward) wholly on the side price
+    // returns from (above for a long, below for a short), up to the fill bar (excluded).
+    const origin = Math.min(zm.t1, zm.t2 ?? zm.t1) + tfMs(zm.tf);
+    let left = false, retouched = false;
+    for (const b of bars1m) {
+      if (b.t - MIN < origin || b.t >= fillT) continue;
+      if (!left) left = d === 1 ? b.l > hi : b.h < lo;
+      else if (b.l <= hi && b.h >= lo) { retouched = true; break; }
+    }
     const fib = marks.filter(m => m.type === 'fib' && Number.isFinite(m.p2) && m.p2 !== m.p1).at(-1);
     zone = {
       type: zm.type, tf: zm.tf, widthAtr: round(perAtr(w), 2),
       depthPct: round(w ? Math.abs(near - entry) / w * 100 : 0, 1),
-      firstRetest: !bars1m.some(b => b.t - MIN >= end && b.t < fillT && b.l <= hi && b.h >= lo),
+      firstRetest: !retouched,
       fib: fib ? round((fib.p2 - entry) / (fib.p2 - fib.p1), 3) : null,
       maxPenPct: round(w ? Math.max(0, d * (near - worst)) / w * 100 : 0, 1),
       brokeClose: hours(bars1m, exitT).some(h => h.t > fillT && d * (far - h.c) > 0),
@@ -78,7 +94,7 @@ export function reviewTrade(item, { bars1m = [] } = {}) {
 
   // SL: nearest confirmed swing on the stop side; hunted = stopped, then the target touched within 24 h.
   const stopSide = d === 1 ? sw.lows.filter(p => p < entry) : sw.highs.filter(p => p > entry);
-  const swing = stopSide.length ? (d === 1 ? Math.max(...stopSide) : Math.min(...stopSide)) : null;
+  const swing = stopSide.length ? stopSide.reduce((x, p) => d === 1 ? Math.max(x, p) : Math.min(x, p)) : null;
   const hunt = result === 'lost' ? bars1m.find(b => b.t > exitT && b.t <= exitT + HUNT_MS && (d === 1 ? b.h >= item.target : b.l <= item.target)) : null;
   const sl = {
     atr: round(perAtr(Math.abs(entry - item.stop)), 2), pct: round(Math.abs(entry - item.stop) / entry * 100, 2),
@@ -88,7 +104,9 @@ export function reviewTrade(item, { bars1m = [] } = {}) {
 
   // Target: at an opposing confirmed swing or one of his liq marks (± LIQ_ATR × ATR); MFE as % of the target distance.
   const tol = LIQ_ATR * (atr ?? 0), pools = [...(d === 1 ? sw.highs : sw.lows), ...marks.filter(m => m.type === 'liq').map(m => m.p1)];
-  const mfePct = round(Math.abs(item.target - fill) ? d * (best - fill) / Math.abs(item.target - fill) * 100 : null, 1);
+  // The walk's own MFE (R × riskUnit) when the plan has one; else from the bars fill → exit (Past setups).
+  const mfeDist = typeof item.mfe === 'number' && Number.isFinite(item.riskUnit) ? item.mfe * item.riskUnit : d * (best - fill);
+  const mfePct = round(Math.abs(item.target - fill) ? mfeDist / Math.abs(item.target - fill) * 100 : null, 1);
   const tp = {
     r: round(tpDist / Math.abs(entry - item.stop), 2), atr: round(perAtr(tpDist), 2),
     atLiquidity: pools.some(p => Math.abs(p - item.target) <= tol), mfePct,
@@ -96,18 +114,20 @@ export function reviewTrade(item, { bars1m = [] } = {}) {
   };
 
   // Verdicts: fixed rules, first to last; each one line.
-  const verdicts = [];
-  if (!zone) verdicts.push('入場位唔喺你畫嘅 OB / FVG 入面');
+  const verdicts = [], z = zone === 'unknown' ? null : zone;
+  if (zone === 'unknown') verdicts.push('冇記錄你嘅標記');
+  else if (!zone) verdicts.push('入場位唔喺你畫嘅 OB / FVG 入面');
   if (sl.hunted) verdicts.push(`SL ${sl.atr ?? '?'} ATR，打咗之後 ${sl.huntedAfterH} 粒鐘去到 Target → 俾人掃 stop，SL 可能太緊`);
   if (tp.reachedThenReversed) verdicts.push(`去到 Target 嘅 ${Math.round(mfePct)}% 先折返 → Target 可能太遠`);
-  if (zone?.brokeClose && result === 'lost') verdicts.push('1h 收穿你個 zone → zone 失效，stop 合理');
-  if (result === 'lost' && sl.beyondSwing === 'inside' && !zone?.brokeClose) verdicts.push('SL 冇放過最近嘅 1h swing → 可以考慮放喺 swing 外面');
-  if (zone && !zone.firstRetest) verdicts.push(result === 'won' ? '唔係第一次回踩都贏' : '唔係第一次回踩，zone 已經俾人試過 → 揀新鮮啲嘅 zone');
+  if (z?.brokeClose && result === 'lost') verdicts.push('1h 收穿你個 zone → zone 失效，stop 合理');
+  if (result === 'lost' && sl.beyondSwing === 'inside' && !z?.brokeClose) verdicts.push('SL 冇放過最近嘅 1h swing → 可以考慮放喺 swing 外面');
+  if (z && !z.firstRetest) verdicts.push(result === 'won' ? '唔係第一次回踩都贏' : '唔係第一次回踩，zone 已經俾人試過 → 揀新鮮啲嘅 zone');
   return { zone, sl, tp, verdicts };
 }
 
 // Aggregates over items with a good review (no review / review.error ignored). Rates are fractions of the losers
-// (only a stopped trade can be hunted or reverse); winRate per zone type / tf over items with a zone.
+// (only a stopped trade can be hunted or reverse); winRate per zone type / tf over items with a zone ('unknown' = no snapshot,
+// left out of zone / tf stats but kept in SL / target stats).
 export function drawStats(items = []) {
   const rows = items.filter(i => i?.review && !i.review.error && outcome(i)).map(i => ({ won: outcome(i) === 'won', r: i.review }));
   const avg = xs => { const v = xs.filter(Number.isFinite); return v.length ? round(v.reduce((s, x) => s + x, 0) / v.length, 3) : null; };
@@ -116,7 +136,7 @@ export function drawStats(items = []) {
   const lost = rows.filter(x => !x.won), rate = k => lost.length ? round(k / lost.length, 3) : null;
   const group = key => {
     const out = {};
-    for (const x of rows.filter(x => x.r.zone)) (out[key(x.r.zone)] ??= []).push(x);
+    for (const x of rows.filter(x => x.r.zone && typeof x.r.zone === 'object')) (out[key(x.r.zone)] ??= []).push(x);
     return Object.fromEntries(Object.entries(out).map(([k, l]) => [k, { n: l.length, winRate: round(l.filter(x => x.won).length / l.length, 3) }]));
   };
   return {

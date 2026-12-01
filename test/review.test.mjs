@@ -55,12 +55,36 @@ test('zone: same-direction zone preferred; zones not holding the entry or drawn 
   assert.equal(r.zone, null);
   assert.ok(r.verdicts.includes('入場位唔喺你畫嘅 OB / FVG 入面'));
   assert.equal(review(plan({ marksAt: [{ ...OB, at: undefined }] })).zone.type, 'ob'); // no `at` = drawn before
+  // an auto-detected FVG never counts (invariant 7)
+  const auto = review(plan({ marksAt: [{ ...OB, type: 'fvg', auto: true }] }));
+  assert.equal(auto.zone, null);
+});
+
+test('zone: a Past setup judges marks by chart time, not draw time', () => {
+  const past = ob => ({ id: 'past-e1', kind: 'past', symbol: 'NVDAUSDT', direction: 1, entry: 100, stop: 99, target: 102, t1: T0, tf: '1h',
+    riskUnit: 1.05, marksAt: [ob], miss: { T: T0, hind: { result: 'stop', r: -1.05, exitAt: T0 + 2 * H + MIN, filled: true, fillAt: T0 + MIN } } });
+  assert.equal(review(past({ ...OB, at: T0 + 48 * H })).zone.type, 'ob'); // drawn after T, chart bars before
+  assert.equal(review(past({ ...OB, t1: T0 + H, t2: T0 + 2 * H, at: T0 + 48 * H })).zone, null); // its bars are after T
+});
+
+test('zone: no marks snapshot = unknown, left out of zone stats', () => {
+  const r = review(plan({ marksAt: undefined }));
+  assert.equal(r.zone, 'unknown');
+  assert.ok(r.verdicts.includes('冇記錄你嘅標記'));
+  assert.ok(!r.verdicts.includes('入場位唔喺你畫嘅 OB / FVG 入面'));
+  const st = drawStats([{ status: 'lost', review: r }]);
+  assert.deepEqual([st.n, st.byOutcome.lost.slAtr, st.byOutcome.lost.zoneWidthAtr, st.byTf], [1, 2, null, {}]);
+  assert.equal(st.byZone.OB.n + st.byZone.FVG.n, 0);
 });
 
 test('zone: firstRetest', () => {
   assert.equal(review(plan()).zone.firstRetest, true);
-  // a touch inside the zone's own bar does not count
-  assert.equal(review(plan(), { ...base(), [T0 - 9 * H + 5 * MIN]: [99.6, 100.6] }).zone.firstRetest, true);
+  // touches inside the origin candle, or after it before price left the zone, do not count
+  assert.equal(review(plan(), { ...base(), [T0 - 10 * H + 5 * MIN]: [99.6, 100.6], [T0 - 9 * H]: [99.6, 100.6] }).zone.firstRetest, true);
+  // a box dragged past the fill: its right edge is ignored
+  const long = { ...OB, t2: T0 + 5 * H };
+  assert.equal(review(plan({ marksAt: [long] })).zone.firstRetest, true);
+  assert.equal(review(plan({ marksAt: [long] }), { ...base(), [T0 - 5 * H]: [100.1, 100.6] }).zone.firstRetest, false);
   // a touch between the zone's end and the fill does
   const won = review(plan({ status: 'won', exitAt: T0 + 2 * H + MIN }), { [T0]: [99.9, 100.6], [T0 - 5 * H]: [100.1, 100.6], [T0 + 2 * H]: [100.5, 102.1] });
   assert.equal(won.zone.firstRetest, false);
@@ -115,11 +139,13 @@ test('tp: atLiquidity via a confirmed swing high or a liq mark drawn before the 
 });
 
 test('tp: mfePct and reachedThenReversed', () => {
-  assert.equal(review(plan()).tp.mfePct, 50); // high 101 of a 2-point target distance
-  const r = review(plan(), { ...base(), [T0 + H]: [100.5, 101.7] });
+  assert.equal(review(plan({ mfe: undefined })).tp.mfePct, 50); // from the bars: high 101 of a 2-point target distance
+  const r = review(plan({ mfe: undefined }), { ...base(), [T0 + H]: [100.5, 101.7] });
   assert.equal(r.tp.mfePct, 85);
   assert.equal(r.tp.reachedThenReversed, true);
   assert.ok(r.verdicts.includes('去到 Target 嘅 85% 先折返 → Target 可能太遠'));
+  // the plan's own MFE wins over the bars: 1.6R × 1.05 = 1.68 of 2
+  assert.equal(review(plan({ mfe: 1.6 })).tp.mfePct, 84);
 });
 
 test('no look-ahead: what he saw does not change when bars after the fill change', () => {
@@ -130,7 +156,7 @@ test('no look-ahead: what he saw does not change when bars after the fill change
   over[T0 + 3 * H] = [99.3, 102.05]; // a swing low and a swing high after the fill
   const b = series(over);
   assert.equal(atr1h(a, T0 + MIN), atr1h(b, T0 + MIN));
-  const [ra, rb] = [a, b].map(bars1m => reviewTrade(plan(), { bars1m, cfg }));
+  const [ra, rb] = [a, b].map(bars1m => reviewTrade(plan({ mfe: undefined }), { bars1m, cfg }));
   for (const f of ['widthAtr', 'depthPct', 'firstRetest']) assert.equal(ra.zone[f], rb.zone[f], f);
   for (const f of ['atr', 'pct', 'beyondSwing']) assert.equal(ra.sl[f], rb.sl[f], f);
   for (const f of ['atr', 'atLiquidity']) assert.equal(ra.tp[f], rb.tp[f], f);
