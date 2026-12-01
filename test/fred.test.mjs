@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { cycle, freshState, normalize } from '../core/desk.mjs';
-import { deletePast, FRED_REV, fredCharts, fredSummary, fredStatus, fredSymbols, planOf, savePast, trackFred } from '../core/fred.mjs';
+import { closeManual, deletePast, FRED_REV, fredCharts, fredSummary, fredStatus, fredSymbols, planOf, savePast, trackFred } from '../core/fred.mjs';
 import { applyMiss, hindsight, pickPast } from '../core/miss.mjs';
 import { MIN } from '../core/pmr.mjs';
 
@@ -14,6 +14,8 @@ const marks = (en = 100, sl = 99, tp = 102, ids = ['e1', 's1', 't1'], at = AT) =
 // 1m bars closing at T0 + i·MIN, [low, high] per bar, open = previous mid.
 const bars = path => path.map(([l, h], i) => ({ t: T0 + i * MIN, o: (l + h) / 2, h, l, c: (l + h) / 2 }));
 const state = m => { const s = freshState(); s.marks = { NVDAUSDT: m }; return s; };
+// Past mode (Fred, 2026-12-01: Coming / Past chosen before drawing): his en / sl / tp drawn as Past carry mode 'past'.
+const asPast = list => list.map(m => ['en', 'sl', 'tp'].includes(m.type) ? { ...m, mode: 'past' } : m);
 const step = (s, path, now = T0 + path.length * MIN) => { trackFred(s, { NVDAUSDT: bars(path) }, { now }); return s; };
 
 test('Fred plan: pending → filled → won, R from the PMR cost model, mae / mfe in R', () => {
@@ -100,7 +102,7 @@ test('Fred plans: old state normalizes, an error is stored, the cycle and trader
 });
 
 test('savePast snapshots en / sl / tp, removes the three marks, keeps other marks', () => {
-  const s = state(marks());
+  const s = state(asPast(marks()));
   const p = savePast(s, 'NVDAUSDT', AT + MIN);
   assert.equal(p.id, `past-e1-${AT + MIN}`);
   assert.equal(p.kind, 'past');
@@ -112,6 +114,7 @@ test('savePast snapshots en / sl / tp, removes the three marks, keeps other mark
 test('savePast cancels the Coming plan from the same marks even when filled', () => {
   const s = step(state(marks()), [[100.5, 101], [100.6, 101], [99.9, 100.4]]);
   assert.equal(s.fred.plans[0].status, 'filled');
+  s.marks.NVDAUSDT = asPast(s.marks.NVDAUSDT); // same ids (not reachable from the wall since Past mode, kept as a guard)
   savePast(s, 'NVDAUSDT', T0 + 5 * MIN);
   assert.equal(s.fred.plans[0].status, 'cancelled');
   assert.equal(s.fred.plans[0].reason, 'past');
@@ -120,16 +123,16 @@ test('savePast cancels the Coming plan from the same marks even when filled', ()
 });
 
 test('savePast returns null without all three marks or with SL on the wrong side', () => {
-  const a = state(marks().filter(m => m.type !== 'sl'));
+  const a = state(asPast(marks()).filter(m => m.type !== 'sl'));
   assert.equal(savePast(a, 'NVDAUSDT', AT), null);
   assert.equal(a.marks.NVDAUSDT.length, 3);
-  const b = state(marks(100, 101, 102));
+  const b = state(asPast(marks(100, 101, 102)));
   assert.equal(savePast(b, 'NVDAUSDT', AT), null);
   assert.equal(b.marks.NVDAUSDT.length, 4);
 });
 
 test('deletePast removes one setup by id', () => {
-  const s = state(marks());
+  const s = state(asPast(marks()));
   const { id } = savePast(s, 'NVDAUSDT', AT);
   assert.equal(deletePast(s, id), true);
   assert.equal(deletePast(s, id), false);
@@ -137,7 +140,7 @@ test('deletePast removes one setup by id', () => {
 });
 
 test('trackFred never walks Past setups', () => {
-  const s = state(marks());
+  const s = state(asPast(marks()));
   savePast(s, 'NVDAUSDT', AT);
   step(s, [[100.5, 101], [99.9, 100.4], [99.9, 100.4]]);
   assert.equal(s.fred.plans.length, 0);
@@ -149,9 +152,9 @@ test('old state without fred.past normalizes', () => {
 });
 
 test('savePast twice from re-created marks (Ctrl+Z) gives two ids, each analysed once', () => {
-  const s = state(marks());
+  const s = state(asPast(marks()));
   const a = savePast(s, 'NVDAUSDT', AT + MIN);
-  s.marks.NVDAUSDT = marks(); // undo brings the same mark ids back
+  s.marks.NVDAUSDT = asPast(marks()); // undo brings the same mark ids back
   const b = savePast(s, 'NVDAUSDT', AT + 2 * MIN);
   assert.notEqual(a.id, b.id);
   const now = AT + 3 * MIN, seen = [];
@@ -162,7 +165,7 @@ test('savePast twice from re-created marks (Ctrl+Z) gives two ids, each analysed
 });
 
 test('savePast never removes a mark without an id', () => {
-  const s = state([...marks(), { type: 'ob', t1: T0, p1: 1, p2: 2, at: AT }]);
+  const s = state([...asPast(marks()), { type: 'ob', t1: T0, p1: 1, p2: 2, at: AT }]);
   savePast(s, 'NVDAUSDT', AT);
   assert.deepEqual(s.marks.NVDAUSDT.map(m => m.type), ['ob', 'ob']);
 });
@@ -252,7 +255,7 @@ test('a closed plan keeps a snapshot of the marks at close, unaffected by later 
 });
 
 test('savePast keeps marksAt including en/sl/tp', () => {
-  const s = state(marks());
+  const s = state(asPast(marks()));
   const p = savePast(s, 'NVDAUSDT', AT + MIN);
   assert.deepEqual(p.marksAt.map(m => m.type).sort(), ['en', 'ob', 'sl', 'tp']);
   assert.equal(s.marks.NVDAUSDT.length, 1);
@@ -270,6 +273,7 @@ test('fredStatus: none / partial / pending / filled and past count', () => {
   assert.equal(fredStatus(s, 'NVDAUSDT').coming, 'pending');
   step(s, [[100.5, 101], [100.6, 101], [99.9, 100.4]]);
   assert.equal(fredStatus(s, 'NVDAUSDT').coming, 'filled');
+  s.marks.NVDAUSDT = asPast(s.marks.NVDAUSDT);
   savePast(s, 'NVDAUSDT', T0 + 5 * MIN);
   assert.deepEqual(fredStatus(s, 'NVDAUSDT'), { coming: 'none', past: 1 });
 });
@@ -306,6 +310,7 @@ test('fredStatus with all three drawn: closed after won / lost, pending before t
   const c = state(marks());
   step(c, [[100.5, 101]]);
   const back = structuredClone(c.marks.NVDAUSDT);
+  c.marks.NVDAUSDT = asPast(c.marks.NVDAUSDT);
   savePast(c, 'NVDAUSDT', AT + MIN);
   c.marks.NVDAUSDT = back;
   assert.equal(fredStatus(c, 'NVDAUSDT').coming, 'cancelled');
@@ -316,7 +321,7 @@ test('marksAt snapshots leave auto marks out (trackFred close and savePast)', ()
   const s = step(state([...marks(), auto]), [[100.5, 101], [100.6, 101], [99.9, 100.4], [100.2, 101], [101, 102.1]]);
   assert.equal(s.fred.plans[0].status, 'won');
   assert.deepEqual(s.fred.plans[0].marksAt.map(m => m.id).sort(), ['e1', 's1', 't1', 'x']);
-  const p = savePast(state([...marks(), auto]), 'NVDAUSDT', AT + MIN);
+  const p = savePast(state([...asPast(marks()), auto]), 'NVDAUSDT', AT + MIN);
   assert.deepEqual(p.marksAt.map(m => m.id).sort(), ['e1', 's1', 't1', 'x']);
 });
 
@@ -332,4 +337,97 @@ test('fredCharts: closed plans and Past setups by event time (exitAt / savedAt) 
   s.fred.past.push({ id: 'P3', kind: 'past', symbol: 'P3USDT', savedAt: 4000 });
   assert.deepEqual(fredCharts(s).map(p => p.id), ['P3', 'B']);
   assert.deepEqual(fredCharts(freshState()), []);
+});
+
+// Manual close (Fred, 2026-12-01: 「平倉掣可以咁做」): 我平咗倉 at his price / time, R on the close() formula.
+const filledLong = () => step(state(marks()), [[100.5, 101], [100.6, 101], [99.9, 100.4]]);
+const SHORT = [[99.5, 99.8], [99.5, 99.8], [99.9, 100.2]];
+
+test('closeManual: long at the target price = the same exit and R as a target close', () => {
+  const won = step(state(marks()), [[100.5, 101], [100.6, 101], [99.9, 100.4], [100.2, 101], [101, 102.1]]).fred.plans[0];
+  const s = filledLong(), p = s.fred.plans[0], now = T0 + 10 * MIN;
+  assert.equal(closeManual(s, p.id, { price: 102, at: T0 + 4 * MIN, now }), true);
+  assert.deepEqual([p.status, p.reason, p.exit, p.exitAt, p.r], ['closed', 'manual', won.exit, T0 + 4 * MIN, won.r]);
+  assert.deepEqual(p.marksAt.map(m => m.id).sort(), ['e1', 's1', 't1', 'x']);
+});
+
+test('closeManual: short at the stop price = the same exit and R as a stop close', () => {
+  const lost = step(state(marks(100, 101, 98)), [...SHORT, [100.5, 101.2]]).fred.plans[0];
+  assert.equal(lost.status, 'lost');
+  const s = step(state(marks(100, 101, 98)), SHORT), p = s.fred.plans[0];
+  assert.equal(p.status, 'filled');
+  assert.equal(closeManual(s, p.id, { price: 101, at: T0 + 3 * MIN, now: T0 + 3 * MIN }), true);
+  assert.deepEqual([p.status, p.exit, p.r], ['closed', lost.exit, lost.r]);
+});
+
+test('closeManual refuses pending, unknown id, time before fill or in the future, price <= 0', () => {
+  const q = step(state(marks()), [[100.5, 101]]);
+  assert.equal(closeManual(q, q.fred.plans[0].id, { price: 101, at: T0 + MIN, now: T0 + 2 * MIN }), false);
+  const s = filledLong(), id = s.fred.plans[0].id, now = T0 + 10 * MIN, fillAt = s.fred.plans[0].fillAt;
+  assert.equal(closeManual(s, 'nope', { price: 101, at: now, now }), false);
+  assert.equal(closeManual(s, id, { price: 101, at: fillAt - MIN, now }), false);
+  assert.equal(closeManual(s, id, { price: 101, at: now + MIN, now }), false);
+  assert.equal(closeManual(s, id, { price: 0, at: now, now }), false);
+  assert.equal(closeManual(s, id, { price: -5, at: now, now }), false);
+  assert.equal(closeManual(s, id, { price: NaN, at: now, now }), false);
+  assert.equal(s.fred.plans[0].status, 'filled');
+  assert.equal(closeManual(s, id, { price: 101, at: fillAt, now }), true);
+  assert.equal(closeManual(s, id, { price: 101, at: now, now }), false, 'already closed');
+});
+
+test('closeManual counts in the record: fredSummary win by r > 0, fredStatus closed, fredCharts closed group by exitAt', () => {
+  const s = filledLong(), p = s.fred.plans[0];
+  closeManual(s, p.id, { price: 101, at: T0 + 5 * MIN, now: T0 + 5 * MIN });
+  assert.deepEqual(fredSummary(s.fred.plans), { closed: 1, wins: 1, winRate: 1, totalR: p.r, open: 0, pending: 0 });
+  assert.equal(fredStatus(s, 'NVDAUSDT').coming, 'closed');
+  s.fred.past = [{ id: 'P', kind: 'past', symbol: 'PUSDT', savedAt: T0 }];
+  assert.deepEqual(fredCharts(s).map(x => x.id), [p.id, 'P']);
+  const l = filledLong(), lp = l.fred.plans[0];
+  closeManual(l, lp.id, { price: 99.5, at: T0 + 5 * MIN, now: T0 + 5 * MIN });
+  assert.ok(lp.r < 0);
+  assert.deepEqual([fredSummary(l.fred.plans).closed, fredSummary(l.fred.plans).wins], [1, 0]);
+  // never walked again
+  step(l, [[100.5, 101], [100.6, 101], [99.9, 100.4], [100.2, 101], [101, 102.1]]);
+  assert.equal(lp.status, 'closed');
+});
+
+// Coming / Past chosen before drawing (Fred, 2026-12-01): Past marks never form a Coming plan.
+const pastSet = (en, sl, tp) => asPast(marks(en, sl, tp, ['pe', 'ps', 'pt'], AT + MIN)).filter(m => m.type !== 'ob');
+
+test('planOf / trackFred / fredSymbols ignore Past-mode marks', () => {
+  assert.equal(planOf('X', asPast(marks()), {}), null);
+  assert.equal(planOf('X', [...marks(), ...pastSet(200, 199, 205)], {}).id, 'e1-s1-t1');
+  assert.deepEqual(fredSymbols(state(asPast(marks()))), []);
+  assert.equal(step(state(asPast(marks())), [[100.5, 101], [100.6, 101], [99.9, 100.4]]).fred.plans.length, 0);
+});
+
+test('savePast uses only Past-mode marks and keeps the Coming ones; refuses incomplete / invalid', () => {
+  const s = state([...marks(), ...pastSet(200, 199, 205)]);
+  const p = savePast(s, 'NVDAUSDT', AT + 2 * MIN);
+  assert.deepEqual([p.id, p.entry, p.stop, p.target, p.direction], [`past-pe-${AT + 2 * MIN}`, 200, 199, 205, 1]);
+  assert.deepEqual(s.marks.NVDAUSDT.map(m => m.id), ['e1', 's1', 't1', 'x']);
+  assert.equal(savePast(state(marks()), 'NVDAUSDT', AT), null, 'Coming marks are never saved as Past');
+  const inc = state(pastSet(200, 199, 205).filter(m => m.type !== 'tp'));
+  assert.equal(savePast(inc, 'NVDAUSDT', AT), null);
+  assert.equal(inc.marks.NVDAUSDT.length, 2);
+  const bad = state(pastSet(200, 201, 205));
+  assert.equal(savePast(bad, 'NVDAUSDT', AT), null);
+  assert.equal(bad.marks.NVDAUSDT.length, 3);
+});
+
+test('fredStatus reads only Coming marks: Past marks drawn → none / partial', () => {
+  assert.deepEqual(fredStatus(state(pastSet(200, 199, 205)), 'NVDAUSDT'), { coming: 'none', past: 0 });
+  assert.equal(fredStatus(state([...pastSet(200, 199, 205), marks()[0]]), 'NVDAUSDT').coming, 'partial');
+  assert.equal(fredStatus(state([...pastSet(200, 199, 205), ...marks()]), 'NVDAUSDT').coming, 'pending');
+});
+
+test('closeManual before the last walked bar drops the walk MAE / MFE (they include bars after the close)', () => {
+  const s = step(state(marks()), [[100.5, 101], [100.6, 101], [99.9, 100.4], [100.2, 101.9]]); // spike after the fill
+  const p = s.fred.plans[0];
+  assert.ok(p.mfe > 1.5 && p.checkedTo === T0 + 3 * MIN, `mfe ${p.mfe}`);
+  assert.equal(closeManual(s, p.id, { price: 100.3, at: T0 + 2 * MIN, now: T0 + 4 * MIN }), true);
+  assert.deepEqual([p.mfe, p.mae], [null, null]);
+  const q = filledLong().fred.plans[0], s2 = filledLong();
+  closeManual(s2, s2.fred.plans[0].id, { price: 100.3, at: s2.fred.plans[0].checkedTo, now: T0 + 4 * MIN });
+  assert.deepEqual([s2.fred.plans[0].mfe, s2.fred.plans[0].mae], [q.mfe, q.mae], 'closed at the last walked bar: kept');
 });

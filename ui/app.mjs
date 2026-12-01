@@ -5,7 +5,7 @@ import { store, update } from '../core/github.mjs';
 import { PMR_DEFAULT, PMR_PRESETS, Scanner } from '../core/pmr.mjs';
 import { coach, digest, weeks } from '../core/digest.mjs';
 import { filterReport } from '../core/postmortem.mjs';
-import { deletePast, fredCharts, fredSummary, fredSymbols, savePast } from '../core/fred.mjs';
+import { closeManual, deletePast, fredCharts, fredSummary, fredSymbols, isClosed, savePast } from '../core/fred.mjs';
 import { analyzePast, applyMiss, pickPast } from '../core/miss.mjs';
 import { loadPosture } from '../core/regime.mjs';
 import { analyzeTrade, applyReview, drawStats, pickReview } from '../core/review.mjs';
@@ -103,20 +103,56 @@ const wall = createChartWall($('#chartwall'), {
         : `${sym.replace(/USDT$/, '')} 做唔到：${zh.rsn(r.why)}`;
     }).then(() => msg || status.note);
   },
-  // Fred saves a finished setup (2026-11-30): snapshot + remove the three marks, on the fresh copy (core/fred.mjs savePast).
-  // One save at a time: a double-click would run on marks the first save already removed (spurious 「要畫齊…」).
+  // A Past setup (2026-11-30; auto-saved by the wall once Past Entry / SL / Target are drawn, 2026-12-01): snapshot + remove
+  // the three Past marks, on the fresh copy (core/fred.mjs savePast). One save at a time: a second call would run on marks
+  // the first save already removed.
+  // Returns true = saved, false = refused (sides), null = busy or the save failed (status.note has the reason).
   async savePast(sym) {
-    if (pastBusy) return;
+    if (pastBusy) return null;
     pastBusy = true;
     try {
       await flushMarks();
       let ok = null; // null = mutate failed before the callback ran: keep its own 儲存失敗 note
       await mutate(n => { ok = !!savePast(n, sym, Date.now()); });
-      if (ok === false) { status.note = '要畫齊 Entry / SL / Target，SL 同 Target 喺 Entry 兩邊'; render(); }
+      if (ok === false) { status.note = 'Past：SL 同 Target 要喺 Entry 兩邊'; render(); }
+      return ok;
     } finally { pastBusy = false; }
   },
-  pastBusy: () => pastBusy,
+  // 我平咗倉 from a tile: his running (filled) plan of the symbol.
+  closeFred(sym) { const p = (state.fred?.plans ?? []).findLast(x => x.symbol === sym && x.status === 'filled'); if (p) askClose(p.id); },
   onClose() { render(); },
+});
+// 我平咗倉 (Fred, 2026-12-01: 「平倉掣可以咁做」): a native <dialog> for his close price (prefilled with the live price) and
+// minute (prefilled with now, local time) → closeManual on the fresh copy (invariant 4).
+const closeDlg = document.createElement('dialog');
+closeDlg.className = 'close-dlg';
+document.body.append(closeDlg);
+closeDlg.addEventListener('keydown', e => e.stopPropagation()); // desk / wall shortcuts stay off while he types
+function askClose(id) {
+  const p = (state.fred?.plans ?? []).find(x => x.id === id && x.status === 'filled');
+  if (!p) return;
+  // Times are 1m bar close times (the walk's t): the fill minute's close is the earliest close he can enter.
+  const px = scanMap[p.symbol]?.price ?? fredMap[p.symbol]?.at(-1)?.c, d = new Date();
+  const local = t => new Date(t - new Date(t).getTimezoneOffset() * 6e4).toISOString().slice(0, 16).replace('T', ' ');
+  closeDlg.dataset.id = p.id;
+  closeDlg.innerHTML = `<form method="dialog">
+    <h3>我平咗倉 · ${esc(p.symbol.replace('USDT', ''))} ${zh.side(p.direction)}</h3>
+    <p class="muted">入場 ${fmt(p.fill)} @ ${local(p.fillAt)} · SL ${fmt(p.stop)} · Target ${fmt(p.target)}</p>
+    <p class="muted">平倉時間要喺 ${local(p.fillAt)} 或之後，唔可以喺未來。</p>
+    <label>平倉價<input name="price" type="number" step="any" min="0" required value="${Number.isFinite(px) ? px : ''}"></label>
+    <label>平倉時間<input name="at" type="datetime-local" required value="${local(+d).replace(' ', 'T')}"></label>
+    <p class="warn" data-err aria-live="polite"></p>
+    <p><button value="ok">確認平倉</button> <button value="cancel" formnovalidate>取消</button></p></form>`;
+  closeDlg.showModal();
+}
+closeDlg.addEventListener('submit', async e => {
+  if (e.submitter?.value !== 'ok') return; // 取消 closes the dialog
+  e.preventDefault();
+  const f = new FormData(e.target), price = Number(f.get('price')), at = new Date(f.get('at')).getTime(), id = closeDlg.dataset.id;
+  let ok = null; // null = mutate failed before the callback ran: show its 儲存失敗 note
+  await mutate(n => { ok = closeManual(n, id, { price, at, now: Date.now() }); });
+  if (ok) closeDlg.close();
+  else closeDlg.querySelector('[data-err]').textContent = ok === false ? '平倉價 / 時間唔啱（時間要喺入場之後、唔可以喺未來）' : status.note;
 });
 async function flushMarks() {
   const batch = pendingMarks;
@@ -540,7 +576,7 @@ function pastBlock() {
 // (core/review.mjs), newest exit first, then drawStats over the good reviews.
 function drawBlock() {
   const hindR = p => p.miss && !p.miss.error ? p.miss.hind : null;
-  const items = [...(state.fred?.plans ?? []).filter(p => p.status === 'won' || p.status === 'lost').map(p => ({ p, exitAt: p.exitAt, res: `${zh.fredSt(p)} ${r2(p.r)}` })),
+  const items = [...(state.fred?.plans ?? []).filter(isClosed).map(p => ({ p, exitAt: p.exitAt, res: `${zh.fredSt(p)} ${r2(p.r)}` })),
     ...(state.fred?.past ?? []).filter(p => ['target', 'stop'].includes(hindR(p)?.result)).map(p => ({ p, exitAt: hindR(p).exitAt, res: `Past · 事後 ${zh.hindZh(hindR(p))}` }))]
     .sort((a, b) => b.exitAt - a.exitAt);
   if (!items.length) return '';
@@ -562,11 +598,12 @@ function drawBlock() {
 function fredBlock() {
   const plans = state.fred?.plans ?? [], f = fredSummary(plans);
   const rows = plans.slice(-8).reverse().map(p => `<tr><td>${esc(p.symbol.replace('USDT', ''))}</td><td>${zh.side(p.direction)}</td><td>${esc(zh.fredSt(p))}</td>
-    <td>${p.rr.toFixed(1)}（net ${Number.isFinite(p.netRR) ? p.netRR.toFixed(2) : '—'}）</td><td>${p.r == null ? '—' : r2(p.r)}</td></tr>`);
+    <td>${p.rr.toFixed(1)}（net ${Number.isFinite(p.netRR) ? p.netRR.toFixed(2) : '—'}）</td><td>${p.r == null ? '—' : r2(p.r)}</td>
+    <td>${p.status === 'filled' ? `<button data-fred-close="${esc(p.id)}">我平咗倉</button>` : ''}</td></tr>`);
   return `<h3>你嘅 plan · Entry / SL / Target（紙上記錄）</h3>
     <p>${f.closed ? `平咗 ${f.closed} 單 · 勝率 ${Math.round(f.winRate * 100)}% · 合共 ${r2(f.totalR)}` : '未有完咗嘅 plan'} · 入咗 ${f.open} · 等入場 ${f.pending}${f.closed && f.closed < 20 ? ' · 樣本太細，未算結論' : ''}</p>
     ${state.fred?.error ? `<p class="warn">${esc(state.fred.error)}</p>` : ''}
-    ${table(['股票', '方向', '狀態', 'R:R', 'R'], rows)}
+    ${table(['股票', '方向', '狀態', 'R:R', 'R', ''], rows)}
     <p class="muted">喺心水牆畫齊 N / S / T 就算一個 plan。R 同 PMR Trader 一樣計埋手續費同滑價（乾淨 stop ≈ −1R），可以直接比較。只係記錄，唔會落單。</p>${pastBlock()}${drawBlock()}`;
 }
 function digestPanel(arg = '') {
@@ -738,6 +775,8 @@ function settings() {
 $('#panel').addEventListener('click', e => {
   const sy = e.target.closest('[data-sync]');
   if (sy) return syncAction(sy.dataset.sync);
+  const fc = e.target.closest('[data-fred-close]');
+  if (fc) return askClose(fc.dataset.fredClose);
   const pd = e.target.closest('[data-past-del]');
   if (pd) return void (confirm('刪走呢個 Past setup 同佢嘅分析？') && mutate(n => { deletePast(n, pd.dataset.pastDel); }));
   const el = e.target.closest('[data-open],[data-close],[data-rule],[data-reset]');

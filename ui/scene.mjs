@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { C, FONT, drawCandles, fmt, hhmm, marksOverlay, money, pct, statusColor, tradeOverlay } from './charts.mjs';
 import { dec, evt, ex, fredSt, hindZh, missV, pat, rec, reviewSt, rsn, st, zone } from './zh.mjs';
-import { FRED_CHARTS, fredCharts } from '../core/fred.mjs';
+import { FRED_CHARTS, fredCharts, isClosed } from '../core/fred.mjs';
 
 export const DESKS = [
   { id: 'screener', key: '1', name: 'Screener 篩選', role: '1H 形態 → 15m POI → 5m 入場', color: 0x38bdf8, x: -6, z: -4 },
@@ -390,7 +390,7 @@ export function createWorld(canvas, { onPick }) {
     plans.forEach((p, i) => {
       const x = fx + i * fw, tx = x + 8, tw = fw - 32, past = p.kind === 'past', name = `${p.symbol.replace('USDT', '')} ${p.direction === 1 ? 'Long' : 'Short'}`;
       const m = p.miss, ok = m && !m.error, hind = ok ? m.hind : null;
-      const closed = past ? hind?.result === 'target' || hind?.result === 'stop' : p.status === 'won' || p.status === 'lost';
+      const closed = past ? hind?.result === 'target' || hind?.result === 'stop' : isClosed(p);
       const fillAt = past ? hind?.fillAt : p.fillAt, exitAt = past ? hind?.exitAt : p.exitAt;
       // Closed / Past charts use only their own window (undefined = loading, null = failed), never the live 1h bars.
       // A resolved Past / closed window runs to exit + 24 h: kept whole so the entry stays on the chart.

@@ -27,8 +27,13 @@ const HINT = {
   sl: '我嘅 SL：撳一支 K 線，喺嗰個價畫你嘅 stop（會吸附開收高低）。每隻股只留最新一條。只做紀錄，唔會改 Trader 嘅 SL。',
   tp: '我嘅 Target：撳一支 K 線，喺嗰個價畫你嘅 target。每隻股只留最新一條；有 SL 同 target 就會顯示 R（有你嘅 Entry 就由 Entry 計，冇就由而家價計）。只做紀錄。',
   erase: 'Erase：撳一個你嘅標記刪走佢。Ctrl+Z 復原。',
-  past: '存做 Past setup：已經過咗嘅 setup（畫齊 Entry / SL / Target 先撳得）。存起嚟俾 agents 學點解佢哋冇入，唔計入你嘅戰績。',
 };
+// Coming / Past is picked before drawing (Fred, 2026-12-01: 「我畫setup 前, 我可以選擇coming setup 定past setup」).
+const MODE_HINT = {
+  coming: 'Coming setup：跟住畫嘅 Entry / SL / Target 係未發生嘅 plan，會自動跟住行，計入你嘅戰績。',
+  past: 'Past setup：跟住畫嘅 Entry / SL / Target 係已經過咗嘅 setup（紫色虛線），畫齊三條就自動存，唔計戰績，俾 agents 學點解佢哋冇入。P 轉返。',
+};
+const PAST = '#c084fc', PAST_LABEL = { en: 'Past Entry', sl: 'Past SL', tp: 'Past Target' };
 const DRAG = new Set(['fvg', 'ob', 'mss', 'fib']), TAGS = new Set(['HH', 'HL', 'LH', 'LL']), LEVELS = new Set(['en', 'sl', 'tp']);
 const AX = 70, BX = 22, MAX_BARS = 4000, MAX_MARKS = 120;
 const UP = C.up, DOWN = C.down, LIQ = '#fbbf24';
@@ -264,6 +269,16 @@ class Chart {
       taken.push(ty);
       c.fillStyle = l.color; c.textAlign = 'right'; c.fillText(`${l.label} ${fmt(l.price)}`, cw - 6, ty);
     }
+    // His saved Past setups of this symbol (newest 3): faded purple dashed E / SL / TP from t1, so he can tell them apart.
+    for (const p of (this.wall.api.state().fred?.past ?? []).filter(q => q.symbol === this.sym).slice(-3)) {
+      const x0 = Math.max(0, this.xc(this.tIdx(p.t1)));
+      c.globalAlpha = 0.5; c.strokeStyle = c.fillStyle = PAST; c.setLineDash([4, 4]); c.lineWidth = 1.2; c.textAlign = 'left';
+      for (const [v, lb] of [[p.entry, 'E'], [p.stop, 'SL'], [p.target, 'TP']]) {
+        const yy = Math.round(this.y(v)) + 0.5;
+        c.beginPath(); c.moveTo(x0, yy); c.lineTo(cw, yy); c.stroke(); c.fillText(`Past ${lb} ${fmt(v)}`, x0 + 4, yy - 4);
+      }
+      c.setLineDash([]); c.lineWidth = 1; c.globalAlpha = 1;
+    }
     for (const m of marks) if (m.type !== 'fvg' && m.type !== 'ob') this.drawMark(m, 1);
     if (this.prev) this.drawMark(this.prev, 0.75);
     const h = this.hover, lc = b[n - 1].c, ly = Math.round(this.y(lc)) + 0.5, lup = lc >= b[n - 1].o;
@@ -326,19 +341,19 @@ class Chart {
       c.strokeStyle = LIQ; c.setLineDash([2, 4]); c.beginPath(); c.moveTo(x1, yy); c.lineTo(cw, yy); c.stroke(); c.setLineDash([]);
       c.fillStyle = LIQ; c.fillText(`$$$ ${m.side === 'SSL' ? 'SSL' : 'BSL'}`, x1 + 4, m.side === 'SSL' ? yy + 14 : yy - 5);
     } else if (LEVELS.has(m.type)) {
-      const yy = this.y(m.p1), col2 = { en: '#60a5fa', sl: '#ff5d5d', tp: '#3ee0a0' }[m.type], last = this.last();
-      c.strokeStyle = col2; c.lineWidth = 2; if (m.type === 'en') c.setLineDash([8, 4]);
+      const past = m.mode === 'past', yy = this.y(m.p1), col2 = past ? PAST : { en: '#60a5fa', sl: '#ff5d5d', tp: '#3ee0a0' }[m.type], last = this.last();
+      c.strokeStyle = col2; c.lineWidth = 2; if (past) c.setLineDash([4, 4]); else if (m.type === 'en') c.setLineDash([8, 4]);
       c.beginPath(); c.moveTo(x1, yy); c.lineTo(this.cw, yy); c.stroke(); c.setLineDash([]); c.lineWidth = 1.5;
       c.beginPath(); c.arc(x1, yy, 3.5, 0, 7); c.fillStyle = col2; c.fill();
       // R and R:R from his own entry when he drew one, else from the current price
-      const mine = t => this.wall.marksOf(this.sym).filter(o => o.type === t).at(-1)?.p1, en = mine('en'), sl = mine('sl'), tp = mine('tp');
+      const mine = t => this.wall.marksOf(this.sym).filter(o => o.type === t && (o.mode === 'past') === past).at(-1)?.p1, en = mine('en'), sl = mine('sl'), tp = mine('tp');
       const base = Number.isFinite(en) ? en : last, risk = Number.isFinite(sl) && Number.isFinite(base) ? Math.abs(base - sl) : 0;
       const away = Number.isFinite(last) ? ` (${((m.p1 / last - 1) * 100).toFixed(2)}%)` : '';
       let r = '';
       if (m.type === 'tp' && risk > 0) r = ` · ${(Math.abs(m.p1 - base) / risk).toFixed(1)}R ${Number.isFinite(en) ? '由我嘅 Entry' : '由而家價'}`;
       else if (m.type === 'sl' && Number.isFinite(en)) r = ` · 風險 ${(Math.abs(en - m.p1) / en * 100).toFixed(2)}%`;
       else if (m.type === 'en' && risk > 0 && Number.isFinite(tp)) r = ` · R:R ${(Math.abs(tp - en) / risk).toFixed(1)}${(tp - en) * (en - sl) > 0 ? '' : '（SL / Target 同一邊？）'}`;
-      const txt = `${{ en: '我嘅 Entry', sl: '我嘅 SL', tp: '我嘅 Target' }[m.type]} ${fmt(m.p1)}${away}${r}`, tw = c.measureText(txt).width;
+      const txt = `${(past ? PAST_LABEL : { en: '我嘅 Entry', sl: '我嘅 SL', tp: '我嘅 Target' })[m.type]} ${fmt(m.p1)}${away}${r}`, tw = c.measureText(txt).width;
       c.fillStyle = col2; c.textAlign = x1 + 6 + tw > this.cw - 4 ? 'right' : 'left';   // near the right edge: write it to the left of the anchor
       c.fillText(txt, c.textAlign === 'right' ? x1 - 8 : x1 + 6, m.p1 >= last ? yy - 5 : yy + 14); c.textAlign = 'left';
     } else if (m.type === 'tag') {
@@ -485,12 +500,13 @@ function detect(ch) {
 
 // api: { state(), scan(), setMarks(sym, list), togglePick(sym, 'pin' | 'skip'), addPin(text), onClose() }
 export function createChartWall(root, api) {
+  let mode = LS.get('asd_fred_mode', 'coming') === 'past' ? 'past' : 'coming';
   let open = false, tool = 'cursor', dir = 'bull', layerOn = LS.get('asd_wall_layer', true), active = null, built = '', timer = 0, hintT = 0;
   const charts = {}, hist = {}, tfs = LS.get('asd_wall_tf', {});
   root.innerHTML = `
     <div class="cw-top"><h2>心水牆</h2><span class="muted" data-sub></span><button data-close title="Esc">✕ 返去 desk</button></div>
     <div class="cw-tools" role="toolbar" aria-label="畫圖工具">
-      ${TOOLS.map(([k, l, s]) => `<button data-tool="${k}" aria-pressed="false">${l}<kbd>${s}</kbd></button>${k === 'tp' ? `<button data-past disabled title="${HINT.past}">存做 Past setup</button><span class="muted" data-coming aria-live="polite"></span>` : ''}`).join('')}
+      ${TOOLS.map(([k, l, s]) => `${k === 'en' ? `<span class="cw-seg" role="group" aria-label="Setup 類型"><button data-mode="coming" title="${MODE_HINT.coming}">Coming setup</button><button data-mode="past" class="past" title="${MODE_HINT.past}">Past setup<kbd>P</kbd></button></span>` : ''}<button data-tool="${k}" aria-pressed="false">${l}<kbd>${s}</kbd></button>${k === 'tp' ? '<span class="muted" data-coming aria-live="polite"></span>' : ''}`).join('')}
       <span class="sep"></span><button data-dir="bull" class="on" aria-pressed="true">Bull<kbd>B</kbd></button><button data-dir="bear" class="bear" aria-pressed="false">Bear</button>
       <span class="sep"></span><button data-do="auto" title="揀咗嗰個 chart 而家睇到嘅範圍">自動 FVG / swings<kbd>A</kbd></button>
       <button data-do="layer" aria-pressed="false" title="PMR 同 SMC Trader 自己畫嘅：1H 形態、15m POI、5m FVG、SMC zone / sweep / 結構位、入場、SL、TP">Trader 畫嘅嘢<kbd>G</kbd></button>
@@ -526,19 +542,38 @@ export function createChartWall(root, api) {
     setActive(sym) {
       active = sym;
       for (const el of grid.querySelectorAll('.cw-tile')) el.classList.toggle('on', el.dataset.sym === sym);
-      pastBtn(); comingLabel();
+      comingLabel();
     },
-    addMark(sym, m) { commit(sym, [...marksOf(sym).filter(o => !(LEVELS.has(m.type) && o.type === m.type)), { ...m, id: uid(), at: Date.now() }]); },
+    // One en / sl / tp per symbol and per mode: a Past mark never replaces his Coming one (or the other way round).
+    addMark(sym, m) {
+      const lv = LEVELS.has(m.type), past = lv && mode === 'past';
+      commit(sym, [...marksOf(sym).filter(o => !(lv && o.type === m.type && (o.mode === 'past') === past)), { ...m, ...(past ? { mode: 'past' } : {}), id: uid(), at: Date.now() }]);
+      if (past) autoPast(sym);
+    },
     removeMark(sym, id) { commit(sym, marksOf(sym).filter(m => m.id !== id)); },
   };
-  // 存做 Past setup is only live when the active symbol has all three of Fred's level marks and no save is running.
-  function pastBtn() { $('[data-past]').disabled = !!api.pastBusy?.() || !(active && ['en', 'sl', 'tp'].every(t => marksOf(active).some(m => m.type === t))); }
+  // Past mode: once Past Entry / SL / Target are all drawn on a symbol, save them as one Past setup (api.savePast removes them).
+  function autoPast(sym) {
+    const [en, sl, tp] = ['en', 'sl', 'tp'].map(t => marksOf(sym).filter(o => o.type === t && o.mode === 'past').at(-1));
+    if (!en || !sl || !tp) return;
+    if (!((tp.p1 - en.p1) * (en.p1 - sl.p1) > 0)) return hint('Past：SL 同 Target 要喺 Entry 兩邊');
+    api.savePast(sym).then(ok => {
+      redraw();
+      hint(ok ? `已經將 ${short(sym)} 存做 Past setup（紫色淡線）。` : ok === false ? 'Past：SL 同 Target 要喺 Entry 兩邊'
+        : '未存到 Past setup（儲存緊或者儲存失敗），再畫一次 Past Entry / SL / Target 其中一條就會再試。');
+    });
+  }
+  function setMode(m, say = true) {
+    mode = m; LS.set('asd_fred_mode', m);
+    root.querySelectorAll('[data-mode]').forEach(b => { const on = b.dataset.mode === m; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on); });
+    if (say) hint(MODE_HINT[m]);
+  }
   // Coming / Past label of the active symbol (Fred 2026-11-30: 「整個coming/past標籤」), refreshed with the button.
   function comingLabel() {
     const f = active && fredStatus(api.state(), active);
     $('[data-coming]').textContent = f ? `Coming · ${zh.COMING[f.coming] ?? ''}${f.past ? ` · Past ×${f.past}` : ''}` : '';
   }
-  function redraw(sym) { if (sym) charts[sym]?.draw(); else for (const c of Object.values(charts)) c.draw(); headers(); pastBtn(); comingLabel(); }
+  function redraw(sym) { if (sym) charts[sym]?.draw(); else for (const c of Object.values(charts)) c.draw(); headers(); comingLabel(); }
 
   function traderNote(sym) {
     const st = api.state(), s = api.scan()[sym] ?? tiles().find(p => p.symbol === sym);
@@ -559,7 +594,7 @@ export function createChartWall(root, api) {
   function tileHTML(sym) {
     return `<article class="cw-tile" data-sym="${esc(sym)}">
       <div class="cw-th"><b class="cw-sym">${esc(short(sym))}</b><span class="cw-px"></span><span class="cw-chg"></span><span class="cw-stage"></span>
-        <div class="cw-acts"><button data-pin title="Pin：一直留喺牆上">★ Pin</button><button data-reject hidden title="Reviewer 批咗嘅 PMR 掛單：你唔做，就取消佢">✕ 拒絕呢單</button><button data-take hidden title="Reviewer 拒絕咗嘅 PMR proposal：你照做，就掛返張 limit">✓ 照做</button><button data-skip title="剔走：Trader 唔會做佢">剔走</button><button data-big>放大</button></div></div>
+        <div class="cw-acts"><button data-pin title="Pin：一直留喺牆上">★ Pin</button><button data-reject hidden title="Reviewer 批咗嘅 PMR 掛單：你唔做，就取消佢">✕ 拒絕呢單</button><button data-take hidden title="Reviewer 拒絕咗嘅 PMR proposal：你照做，就掛返張 limit">✓ 照做</button><button data-fredclose hidden title="你嘅 plan 入咗：喺度記低你幾錢、幾點平咗倉">我平咗倉</button><button data-skip title="剔走：Trader 唔會做佢">剔走</button><button data-big>放大</button></div></div>
       <div class="cw-sub"><span class="cw-trader"></span><div class="cw-tfs">${TFS.map(t => `<button data-tf="${t}">${t}</button>`).join('')}</div></div>
       <div class="cw-fig"><canvas aria-label="${esc(short(sym))} chart"></canvas><div class="cw-hud"></div></div></article>`;
   }
@@ -587,6 +622,7 @@ export function createChartWall(root, api) {
       const sg = el.querySelector('.cw-stage'); sg.textContent = `${zh.st(status)} · ${WHY[p.why] ?? p.why}`; sg.style.color = statusColor(status);
       const [txt, cls] = traderNote(p.symbol), tr = el.querySelector('.cw-trader'); tr.textContent = txt; tr.className = `cw-trader ${cls}`;
       el.querySelector('[data-reject]').hidden = !st.orders.some(o => o.symbol === p.symbol);
+      el.querySelector('[data-fredclose]').hidden = !(st.fred?.plans ?? []).some(x => x.symbol === p.symbol && x.status === 'filled');
       const tk = api.takeable(p.symbol), tb = el.querySelector('[data-take]');
       tb.hidden = !tk || st.orders.some(o => o.symbol === p.symbol);
       if (tk) tb.title = `Reviewer 拒絕咗：${zh.rsn(tk.reason)}。撳就照做，掛返張 limit`;
@@ -666,7 +702,7 @@ export function createChartWall(root, api) {
     const tile = b.closest('.cw-tile'), sym = tile?.dataset.sym;
     if (b.hasAttribute('data-close')) return wall.close();
     if (b.dataset.tool) return setTool(b.dataset.tool);
-    if (b.hasAttribute('data-past')) { b.disabled = true; return active && api.savePast(active).then(() => redraw()); }
+    if (b.dataset.mode) return setMode(b.dataset.mode);
     if (b.dataset.dir) return setDir(b.dataset.dir);
     if (b.dataset.do === 'auto') return autoLabel();
     if (b.dataset.do === 'layer') return setLayer(!layerOn);
@@ -678,6 +714,7 @@ export function createChartWall(root, api) {
     if (b.hasAttribute('data-pin') && sym) return api.togglePick(sym, 'pin');
     if (b.hasAttribute('data-skip') && sym) return api.togglePick(sym, 'skip');
     if (b.hasAttribute('data-reject') && sym) return reject(sym);
+    if (b.hasAttribute('data-fredclose') && sym) return api.closeFred(sym);
     if (b.dataset.rejectsym) return reject(b.dataset.rejectsym);
     if (b.hasAttribute('data-take') && sym) { const d = api.takeable(sym); return d ? take(d.id) : hint(`${short(sym)} 冇可以照做嘅 proposal（時間窗可能過咗）。`); }
     if (b.dataset.takeId) return take(b.dataset.takeId);
@@ -703,7 +740,7 @@ export function createChartWall(root, api) {
     isOpen: () => open,
     show(sym) {
       open = true; root.hidden = false; document.body.classList.add('wall-open');
-      build(); setTool(tool); setLayer(layerOn);
+      build(); setTool(tool); setLayer(layerOn); setMode(mode, false);
       if (sym && charts[sym]) { wall.setActive(sym); charts[sym].el.scrollIntoView({ block: 'nearest' }); }
       for (const c of Object.values(charts)) c.load();
       clearInterval(timer);
@@ -725,6 +762,7 @@ export function createChartWall(root, api) {
       const t = TOOLS.find(x => x[2].toLowerCase() === k);
       if (t) return setTool(t[0]);
       if (k === 'b') return setDir(dir === 'bull' ? 'bear' : 'bull');
+      if (k === 'p') return setMode(mode === 'past' ? 'coming' : 'past');
       if (k === 'a') return autoLabel();
       if (k === 'g') return setLayer(!layerOn);
       if ((k === '+' || k === '=') && charts[active]) return charts[active].zoom(1.3);

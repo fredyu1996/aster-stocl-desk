@@ -46,6 +46,8 @@ canvas[data-chart] { width: 100%; display: block; margin: 8px 0; border-radius: 
 .items { list-style: none; padding: 0; } .items li { padding: 2px 0; }
 .chip { display: inline-flex; gap: 4px; align-items: center; border: 1px solid var(--line); border-radius: 999px; padding: 3px 10px; margin: 3px 4px 3px 0; cursor: pointer; font-size: 12.5px; }
 .chip input { margin: 0; }
+dialog.close-dlg { background: #0b1120; color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 14px 20px; width: min(360px, calc(100vw - 32px)); }
+dialog.close-dlg::backdrop { background: rgba(0, 0, 0, .55); } .close-dlg label { display: block; margin: 8px 0; } .close-dlg h3 { margin: 4px 0; }
 textarea, input { width: 100%; background: #0d1426; color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font: inherit; }
 .chip input, .switch input { width: auto; }
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; } .grid label { display: flex; flex-direction: column; gap: 3px; color: var(--muted); font-size: 12px; }
@@ -64,6 +66,9 @@ textarea, input { width: 100%; background: #0d1426; color: var(--text); border: 
 .cw-tools > * { flex: none; } .cw-tools button { padding: 6px 11px; }
 .cw-tools kbd { font: 500 11px Inter, sans-serif; opacity: .55; margin-left: 6px; }
 .cw-tools .sep { width: 1px; height: 24px; background: var(--line); margin: 0 4px; }
+.cw-seg { display: inline-flex; } .cw-seg button { border-radius: 0; } .cw-seg button:first-child { border-radius: 6px 0 0 6px; }
+.cw-seg button:last-child { border-radius: 0 6px 6px 0; border-left: 0; }
+.cw-tools button.past.on { background: #c084fc; border-color: #c084fc; color: #1a0626; }
 .cw-tools button.bear.on { background: var(--down); border-color: var(--down); color: #1a0606; }
 #chartwall button:focus-visible, #chartwall input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .cw-hint { grid-column: 1 / -1; margin: 0; padding: 6px 16px 0; color: var(--muted); font-size: 12.5px; min-height: 26px; }
