@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { cycle, freshState, normalize } from '../core/desk.mjs';
-import { deletePast, FRED_REV, fredCharts, fredSummary, fredStatus, fredSymbols, planOf, savePast, trackFred } from '../core/fred.mjs';
+import { closeManual, deletePast, FRED_REV, fredCharts, fredSummary, fredStatus, fredSymbols, planOf, savePast, trackFred } from '../core/fred.mjs';
 import { applyMiss, hindsight, pickPast } from '../core/miss.mjs';
 import { MIN } from '../core/pmr.mjs';
 
@@ -332,4 +332,56 @@ test('fredCharts: closed plans and Past setups by event time (exitAt / savedAt) 
   s.fred.past.push({ id: 'P3', kind: 'past', symbol: 'P3USDT', savedAt: 4000 });
   assert.deepEqual(fredCharts(s).map(p => p.id), ['P3', 'B']);
   assert.deepEqual(fredCharts(freshState()), []);
+});
+
+// Manual close (Fred, 2026-12-01: 「平倉掣可以咁做」): 我平咗倉 at his price / time, R on the close() formula.
+const filledLong = () => step(state(marks()), [[100.5, 101], [100.6, 101], [99.9, 100.4]]);
+const SHORT = [[99.5, 99.8], [99.5, 99.8], [99.9, 100.2]];
+
+test('closeManual: long at the target price = the same exit and R as a target close', () => {
+  const won = step(state(marks()), [[100.5, 101], [100.6, 101], [99.9, 100.4], [100.2, 101], [101, 102.1]]).fred.plans[0];
+  const s = filledLong(), p = s.fred.plans[0], now = T0 + 10 * MIN;
+  assert.equal(closeManual(s, p.id, { price: 102, at: T0 + 4 * MIN, now }), true);
+  assert.deepEqual([p.status, p.reason, p.exit, p.exitAt, p.r], ['closed', 'manual', won.exit, T0 + 4 * MIN, won.r]);
+  assert.deepEqual(p.marksAt.map(m => m.id).sort(), ['e1', 's1', 't1', 'x']);
+});
+
+test('closeManual: short at the stop price = the same exit and R as a stop close', () => {
+  const lost = step(state(marks(100, 101, 98)), [...SHORT, [100.5, 101.2]]).fred.plans[0];
+  assert.equal(lost.status, 'lost');
+  const s = step(state(marks(100, 101, 98)), SHORT), p = s.fred.plans[0];
+  assert.equal(p.status, 'filled');
+  assert.equal(closeManual(s, p.id, { price: 101, at: T0 + 3 * MIN, now: T0 + 3 * MIN }), true);
+  assert.deepEqual([p.status, p.exit, p.r], ['closed', lost.exit, lost.r]);
+});
+
+test('closeManual refuses pending, unknown id, time before fill or in the future, price <= 0', () => {
+  const q = step(state(marks()), [[100.5, 101]]);
+  assert.equal(closeManual(q, q.fred.plans[0].id, { price: 101, at: T0 + MIN, now: T0 + 2 * MIN }), false);
+  const s = filledLong(), id = s.fred.plans[0].id, now = T0 + 10 * MIN, fillAt = s.fred.plans[0].fillAt;
+  assert.equal(closeManual(s, 'nope', { price: 101, at: now, now }), false);
+  assert.equal(closeManual(s, id, { price: 101, at: fillAt - MIN, now }), false);
+  assert.equal(closeManual(s, id, { price: 101, at: now + MIN, now }), false);
+  assert.equal(closeManual(s, id, { price: 0, at: now, now }), false);
+  assert.equal(closeManual(s, id, { price: -5, at: now, now }), false);
+  assert.equal(closeManual(s, id, { price: NaN, at: now, now }), false);
+  assert.equal(s.fred.plans[0].status, 'filled');
+  assert.equal(closeManual(s, id, { price: 101, at: fillAt, now }), true);
+  assert.equal(closeManual(s, id, { price: 101, at: now, now }), false, 'already closed');
+});
+
+test('closeManual counts in the record: fredSummary win by r > 0, fredStatus closed, fredCharts closed group by exitAt', () => {
+  const s = filledLong(), p = s.fred.plans[0];
+  closeManual(s, p.id, { price: 101, at: T0 + 5 * MIN, now: T0 + 5 * MIN });
+  assert.deepEqual(fredSummary(s.fred.plans), { closed: 1, wins: 1, winRate: 1, totalR: p.r, open: 0, pending: 0 });
+  assert.equal(fredStatus(s, 'NVDAUSDT').coming, 'closed');
+  s.fred.past = [{ id: 'P', kind: 'past', symbol: 'PUSDT', savedAt: T0 }];
+  assert.deepEqual(fredCharts(s).map(x => x.id), [p.id, 'P']);
+  const l = filledLong(), lp = l.fred.plans[0];
+  closeManual(l, lp.id, { price: 99.5, at: T0 + 5 * MIN, now: T0 + 5 * MIN });
+  assert.ok(lp.r < 0);
+  assert.deepEqual([fredSummary(l.fred.plans).closed, fredSummary(l.fred.plans).wins], [1, 0]);
+  // never walked again
+  step(l, [[100.5, 101], [100.6, 101], [99.9, 100.4], [100.2, 101], [101, 102.1]]);
+  assert.equal(lp.status, 'closed');
 });

@@ -46,7 +46,9 @@ function swings(bars1m, at) {
 
 // Fill / exit time of a closed plan, or of a Past setup from its hindsight walk (fill unknown → the entry minute T).
 const times = item => ({ fillT: item.fillAt ?? item.miss?.hind?.fillAt ?? item.miss?.T, exitT: item.exitAt ?? item.miss?.hind?.exitAt });
+// A manual close (status 'closed', 我平咗倉) is won / lost by the sign of its R.
 const outcome = item => item.status === 'won' || item.status === 'lost' ? item.status
+  : item.status === 'closed' ? (item.r > 0 ? 'won' : 'lost')
   : ({ target: 'won', stop: 'lost' })[item.miss?.hind?.result] ?? null;
 // Fred's hand-drawn marks he could have seen at `at` (auto marks never count, invariant 7), oldest drawn first. A Coming
 // plan's marks count when drawn (`at`) by then; a Past setup's are drawn in hindsight, so they count by chart time
@@ -59,6 +61,8 @@ const lowest = bars => bars.reduce((x, b) => Math.min(x, b.l), Infinity), highes
 
 export function reviewTrade(item, { bars1m = [] } = {}) {
   const result = outcome(item), { fillT, exitT } = times(item);
+  // stop-exit features (hunted, reversed, stop placement verdicts) only after a stop; a manual close gets its own line
+  const manual = item.status === 'closed', stopped = result === 'lost' && !manual;
   if (!result || fillT == null || exitT == null) throw new Error('not a closed trade');
   const d = item.direction, entry = item.entry, fill = item.fill ?? entry;
   const risk = item.riskUnit ?? Math.abs(entry - item.stop), tpDist = Math.abs(item.target - entry);
@@ -102,7 +106,7 @@ export function reviewTrade(item, { bars1m = [] } = {}) {
   // far price went beyond the stop from the stop bar to that touch, in ATR (≤ HUNT_TIGHT_ATR = a tight SL, else a deep run).
   const stopSide = d === 1 ? sw.lows.filter(p => p < entry) : sw.highs.filter(p => p > entry);
   const swing = stopSide.length ? stopSide.reduce((x, p) => d === 1 ? Math.max(x, p) : Math.min(x, p)) : null;
-  const hunt = result === 'lost' ? bars1m.find(b => b.t > exitT && b.t <= exitT + HUNT_MS && (d === 1 ? b.h >= item.target : b.l <= item.target)) : null;
+  const hunt = stopped ? bars1m.find(b => b.t > exitT && b.t <= exitT + HUNT_MS && (d === 1 ? b.h >= item.target : b.l <= item.target)) : null;
   const between = hunt ? bars1m.filter(b => b.t >= exitT && b.t <= hunt.t) : [];
   const sl = {
     atr: round(perAtr(Math.abs(entry - item.stop)), 2), pct: round(Math.abs(entry - item.stop) / entry * 100, 2),
@@ -119,18 +123,19 @@ export function reviewTrade(item, { bars1m = [] } = {}) {
   const tp = {
     r: round(tpDist / Math.abs(entry - item.stop), 2), atr: round(perAtr(tpDist), 2),
     atLiquidity: pools.some(p => Math.abs(p - item.target) <= tol), mfePct,
-    reachedThenReversed: result === 'lost' && mfePct >= REVERSED_PCT,
+    reachedThenReversed: stopped && mfePct >= REVERSED_PCT,
   };
 
   // Verdicts: fixed rules, first to last; each one line.
   const verdicts = [], z = zone === 'unknown' ? null : zone;
   if (zone === 'unknown') verdicts.push('冇記錄你嘅標記');
   else if (!zone) verdicts.push('入場位唔喺你畫嘅 OB / FVG 入面');
+  if (manual) verdicts.push(`你手動平倉：R ${round(item.r, 2)}，MFE 去到 Target 嘅 ${mfePct == null ? '?' : Math.round(mfePct)}%`);
   if (tightHunt(sl)) verdicts.push(`SL ${sl.atr ?? '?'} ATR，打咗之後 ${sl.huntedAfterH} 粒鐘去到 Target → 俾人掃 stop，SL 可能太緊`);
   else if (sl.hunted) verdicts.push(`打咗 SL 之後 ${sl.huntedAfterH} 粒鐘去到 Target，但中間行過 SL ${sl.pastStopAtr ?? '?'} ATR → 唔係 SL 太緊，係方向 / timing`);
   if (tp.reachedThenReversed) verdicts.push(`去到 Target 嘅 ${Math.round(mfePct)}% 先折返 → Target 可能太遠`);
-  if (z?.brokeClose && result === 'lost') verdicts.push('1h 收穿你個 zone → zone 失效，stop 合理');
-  if (result === 'lost' && sl.beyondSwing === 'inside' && !z?.brokeClose) verdicts.push('SL 冇放過最近嘅 1h swing → 可以考慮放喺 swing 外面');
+  if (z?.brokeClose && stopped) verdicts.push('1h 收穿你個 zone → zone 失效，stop 合理');
+  if (stopped && sl.beyondSwing === 'inside' && !z?.brokeClose) verdicts.push('SL 冇放過最近嘅 1h swing → 可以考慮放喺 swing 外面');
   if (z && !z.firstRetest) verdicts.push(result === 'won' ? '唔係第一次回踩都贏' : '唔係第一次回踩，zone 已經俾人試過 → 揀新鮮啲嘅 zone');
   return { zone, sl, tp, verdicts };
 }
@@ -162,7 +167,7 @@ function kindStats(items) {
 }
 
 const RETRY = 30 * MIN, FETCH_CHUNK = 7 * 24 * H; // one fetchBars call reads at most 8 × 1500 min: 7 d fits
-// The item to review this cycle, from closed plans (won / lost) and resolved Past setups (事後 target / stop), oldest exit
+// The item to review this cycle, from closed plans (won / lost / manual 'closed') and resolved Past setups (事後 target / stop), oldest exit
 // first: one with no review once exit + 24 h has passed (the stop-hunt window is final), else a failed one (review.error)
 // 30 min after its last run. A good review is final: never re-run.
 export function pickReview(state, now) {

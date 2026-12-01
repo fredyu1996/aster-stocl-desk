@@ -299,3 +299,23 @@ test('analyzeTrade never rejects: empty → no bars, 429 → error, a reviewTrad
   assert.deepEqual(await analyzeTrade(stOf(), { ...item, status: 'filled' }, { now, get: klines([]) }), { at: now, error: 'not a closed trade' });
   assert.deepEqual(await analyzeTrade(stOf(), { ...item, fillAt: null }, { now, get: klines([]) }), { at: now, error: 'not a closed trade' });
 });
+
+// Manual close (Fred, 2026-12-01): outcome from the sign of r; hunted / reversed only after a stop exit.
+const manual = (over = {}) => plan({ status: 'closed', reason: 'manual', exit: 99.5, r: -0.52, mfe: undefined, ...over });
+test('a manual close: outcome by r, no hunted / reversed, the manual verdict', () => {
+  const over = { ...base(), [T0 + H]: [100.5, 101.7], [T0 + 5 * H]: [100.5, 102.1] }; // 85 % of the way, then target touched after the exit
+  const r = review(manual(), over);
+  assert.deepEqual([r.sl.hunted, r.sl.huntedAfterH, r.sl.pastStopAtr, r.tp.reachedThenReversed], [false, null, null, false]);
+  assert.ok(r.verdicts.includes('你手動平倉：R -0.52，MFE 去到 Target 嘅 85%'), r.verdicts.join(' | '));
+  assert.ok(!r.verdicts.some(v => v.includes('stop') || v.includes('折返')), r.verdicts.join(' | '));
+  const w = review(manual({ exit: 101.5, r: 1.38 }), over);
+  assert.ok(w.verdicts.includes('你手動平倉：R 1.38，MFE 去到 Target 嘅 85%'));
+  const S = drawStats([{ ...manual(), review: r }, { ...manual({ r: 1.38 }), review: w }]);
+  assert.deepEqual([S.coming.byOutcome.won.n, S.coming.byOutcome.lost.n], [1, 1]);
+});
+
+test('pickReview picks a manual close 24 h after its exit', () => {
+  const st = { fred: { plans: [closed('m', T0, { status: 'closed', reason: 'manual', r: 0.4 })], past: [] } };
+  assert.equal(pickReview(st, T0 + DAY - 1), null);
+  assert.equal(pickReview(st, T0 + DAY).id, 'm');
+});

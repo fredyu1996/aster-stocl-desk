@@ -15,9 +15,11 @@ export const FRED_REV = 1;
 // event time, newest first (closed: exitAt, Past: savedAt), then open Coming plans (filled, then pending; newest first),
 // then cancelled ones. ui/scene.mjs draws them, the Picks wall gives them tiles, ui/app.mjs loads their 1h bars.
 export const FRED_CHARTS = 2;
+// Closed = won / lost by the walk, or 'closed' = 我平咗倉 (closeManual, reason 'manual'; a win when r > 0).
+export const isClosed = p => p?.status === 'won' || p?.status === 'lost' || p?.status === 'closed';
 export function fredCharts(state, n = FRED_CHARTS) {
   const plans = state?.fred?.plans ?? [], newest = st => plans.filter(p => p.status === st).reverse();
-  const done = [...plans.filter(p => p.status === 'won' || p.status === 'lost').map(p => [p.exitAt, p]),
+  const done = [...plans.filter(isClosed).map(p => [p.exitAt, p]),
     ...(state?.fred?.past ?? []).map(p => [p.savedAt, p])].sort((a, b) => b[0] - a[0]).map(([, p]) => p);
   return [...done, ...newest('filled'), ...newest('pending'), ...newest('cancelled')].slice(0, n);
 }
@@ -46,7 +48,18 @@ function close(p, b, level, reason, cfg) {
   const d = p.direction, at = d === 1 ? (reason === 'stop' ? Math.min(b.o, level) : Math.max(b.o, level)) : (reason === 'stop' ? Math.max(b.o, level) : Math.min(b.o, level));
   const exit = fix(at * (1 - d * cfg.slip));
   Object.assign(p, { status: reason === 'stop' ? 'lost' : 'won', exit, exitAt: b.t,
-    r: fix((d * (exit - p.fill) - (p.fill + exit) * cfg.fee) / p.riskUnit) });
+    r: rOf(p, exit, cfg) });
+}
+const rOf = (p, exit, cfg) => fix((p.direction * (exit - p.fill) - (p.fill + exit) * cfg.fee) / p.riskUnit);
+
+// 我平咗倉 (Fred, 2026-12-01: 「平倉掣可以咁做」): a filled plan closed by hand at his price and minute. Same exit slippage
+// and R as close(); at must lie between the fill and now. Counts in his record like won / lost. false = refused, unchanged.
+export function closeManual(state, id, { price, at, now = Date.now() } = {}) {
+  const p = (state.fred?.plans ?? []).find(x => x.id === id), cfg = state.cfg, t = Math.floor(at / MIN) * MIN;
+  if (p?.status !== 'filled' || !(price > 0) || !Number.isFinite(t) || t < p.fillAt || t > now) return false;
+  const exit = fix(price * (1 - p.direction * cfg.slip));
+  Object.assign(p, { status: 'closed', reason: 'manual', exit, exitAt: t, r: rOf(p, exit, cfg), marksAt: snapshot(state.marks?.[p.symbol]) });
+  return true;
 }
 
 export function walkPlan(p, bars, cfg, now) {
@@ -116,8 +129,8 @@ export const fredSymbols = state => [...new Set([
   ...Object.entries(state?.marks ?? {}).filter(([s, m]) => planOf(s, m, state.cfg ?? {})).map(([s]) => s)])];
 
 export function fredSummary(plans = []) {
-  const closed = plans.filter(p => p.status === 'won' || p.status === 'lost');
-  const wins = closed.filter(p => p.status === 'won').length;
+  const closed = plans.filter(isClosed);
+  const wins = closed.filter(p => p.status === 'won' || (p.status === 'closed' && p.r > 0)).length;
   return { closed: closed.length, wins, winRate: closed.length ? wins / closed.length : null, totalR: fix(closed.reduce((s, p) => s + p.r, 0)),
     open: plans.filter(p => p.status === 'filled').length, pending: plans.filter(p => p.status === 'pending').length };
 }
@@ -156,7 +169,7 @@ export function fredStatus(state, symbol) {
   let coming = running ? 'filled' : drawn ? 'partial' : 'none';
   if (drawn === 3) {
     const p = planOf(symbol, marks, state.cfg ?? {}), q = p && (state.fred?.plans ?? []).find(x => x.id === p.id);
-    coming = !p ? 'invalid' : !q ? 'pending' : q.status === 'won' || q.status === 'lost' ? 'closed' : q.status;
+    coming = !p ? 'invalid' : !q ? 'pending' : isClosed(q) ? 'closed' : q.status;
   }
   return { coming, past: (state.fred?.past ?? []).filter(p => p.symbol === symbol).length };
 }
