@@ -41,7 +41,7 @@ export const dec = s => DECISION[s] ?? s ?? '';
 export const EVENT = { OVERRIDDEN: '你照做咗', COLLECT: '收集模式照做', REJECTED: '你拒絕咗', LEARNED: '學到規則', RETIRED: '規則退役', CLOSED: '平倉', 'NO FILL': '冇成交', FILLED: '成交', PROPOSAL: 'Proposal', DECLINED: '拒絕', APPROVED: '批准', VOLUME: '成交量', FLOW: '資金流' };
 export const evt = s => EVENT[s] ?? String(s ?? '').replace(/^GRADE /, '評分 ');
 // Fred's own plans (core/fred.mjs): status codes and why a pending plan was cancelled.
-export const FRED_STATUS = { pending: '等入場', filled: '入咗', won: '中 target', lost: '中 stop', cancelled: '取消' };
+export const FRED_STATUS = { pending: '等入場', filled: '入咗', won: '中 target', lost: '中 stop', closed: '手動平倉', cancelled: '取消' };
 export const fredSt = p => p.status === 'cancelled' && p.reason === 'past' ? '取消（存咗做 Past）'
   : `${FRED_STATUS[p.status] ?? p.status}${p.status === 'cancelled' ? (p.reason === 'replaced' ? '（你改咗）' : '（你擦咗）') : ''}${p.fillType === 'market' ? ' · 市價入' : ''}`;
 // Past setups (core/miss.mjs): why each agent missed the setup. Codes of PMR_VERDICT plus the ones pmrVerdict / smcMiss add.

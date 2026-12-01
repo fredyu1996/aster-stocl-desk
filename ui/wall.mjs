@@ -559,7 +559,7 @@ export function createChartWall(root, api) {
   function tileHTML(sym) {
     return `<article class="cw-tile" data-sym="${esc(sym)}">
       <div class="cw-th"><b class="cw-sym">${esc(short(sym))}</b><span class="cw-px"></span><span class="cw-chg"></span><span class="cw-stage"></span>
-        <div class="cw-acts"><button data-pin title="Pin：一直留喺牆上">★ Pin</button><button data-reject hidden title="Reviewer 批咗嘅 PMR 掛單：你唔做，就取消佢">✕ 拒絕呢單</button><button data-take hidden title="Reviewer 拒絕咗嘅 PMR proposal：你照做，就掛返張 limit">✓ 照做</button><button data-skip title="剔走：Trader 唔會做佢">剔走</button><button data-big>放大</button></div></div>
+        <div class="cw-acts"><button data-pin title="Pin：一直留喺牆上">★ Pin</button><button data-reject hidden title="Reviewer 批咗嘅 PMR 掛單：你唔做，就取消佢">✕ 拒絕呢單</button><button data-take hidden title="Reviewer 拒絕咗嘅 PMR proposal：你照做，就掛返張 limit">✓ 照做</button><button data-fredclose hidden title="你嘅 plan 入咗：喺度記低你幾錢、幾點平咗倉">我平咗倉</button><button data-skip title="剔走：Trader 唔會做佢">剔走</button><button data-big>放大</button></div></div>
       <div class="cw-sub"><span class="cw-trader"></span><div class="cw-tfs">${TFS.map(t => `<button data-tf="${t}">${t}</button>`).join('')}</div></div>
       <div class="cw-fig"><canvas aria-label="${esc(short(sym))} chart"></canvas><div class="cw-hud"></div></div></article>`;
   }
@@ -587,6 +587,7 @@ export function createChartWall(root, api) {
       const sg = el.querySelector('.cw-stage'); sg.textContent = `${zh.st(status)} · ${WHY[p.why] ?? p.why}`; sg.style.color = statusColor(status);
       const [txt, cls] = traderNote(p.symbol), tr = el.querySelector('.cw-trader'); tr.textContent = txt; tr.className = `cw-trader ${cls}`;
       el.querySelector('[data-reject]').hidden = !st.orders.some(o => o.symbol === p.symbol);
+      el.querySelector('[data-fredclose]').hidden = !(st.fred?.plans ?? []).some(x => x.symbol === p.symbol && x.status === 'filled');
       const tk = api.takeable(p.symbol), tb = el.querySelector('[data-take]');
       tb.hidden = !tk || st.orders.some(o => o.symbol === p.symbol);
       if (tk) tb.title = `Reviewer 拒絕咗：${zh.rsn(tk.reason)}。撳就照做，掛返張 limit`;
@@ -678,6 +679,7 @@ export function createChartWall(root, api) {
     if (b.hasAttribute('data-pin') && sym) return api.togglePick(sym, 'pin');
     if (b.hasAttribute('data-skip') && sym) return api.togglePick(sym, 'skip');
     if (b.hasAttribute('data-reject') && sym) return reject(sym);
+    if (b.hasAttribute('data-fredclose') && sym) return api.closeFred(sym);
     if (b.dataset.rejectsym) return reject(b.dataset.rejectsym);
     if (b.hasAttribute('data-take') && sym) { const d = api.takeable(sym); return d ? take(d.id) : hint(`${short(sym)} 冇可以照做嘅 proposal（時間窗可能過咗）。`); }
     if (b.dataset.takeId) return take(b.dataset.takeId);
