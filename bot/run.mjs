@@ -8,6 +8,7 @@ import { LEARN_EVERY, fetchLearnSample } from '../core/learn.mjs';
 import { analyzePast, applyMiss, pickPast } from '../core/miss.mjs';
 import { loadNews } from '../core/news.mjs';
 import { loadPosture } from '../core/regime.mjs';
+import { analyzeTrade, applyReview, pickReview } from '../core/review.mjs';
 import { smcCore, withSmc } from '../core/smc.mjs';
 import { store, update } from '../core/github.mjs';
 
@@ -41,6 +42,9 @@ async function step(prev) {
   // One of Fred's Past setups per cycle gets its miss report (record only; analyzePast never rejects).
   const ps = pickPast(base, now);
   if (ps) applyMiss(next, ps.id, await analyzePast(base, ps, { now, exInfo: market.info }));
+  // And one of Fred's closed plans / resolved Past setups gets its trade review (record only; analyzeTrade never rejects).
+  const pr = pickReview(base, now);
+  if (pr) applyReview(next, pr.id, await analyzeTrade(base, pr, { now }));
   next.cloud = summary(next, Date.now() - now);
   return persistable(next);
 }

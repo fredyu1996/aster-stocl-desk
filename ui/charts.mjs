@@ -36,12 +36,13 @@ export const hhmm = t => new Date(t).toLocaleTimeString('en-GB', { hour: '2-digi
 export const ago = t => { const m = Math.round((Date.now() - t) / 60000); return m < 60 ? `${m} 分鐘` : m < 2880 ? `${Math.round(m / 60)} 粒鐘` : `${Math.round(m / 1440)} 日`; };
 
 // bars: [{t,start?,o,h,l,c}], lines: [{price,color,label,from?}], zones: [{lo,hi,from,to,color,label}]
-export function drawCandles(ctx, box, bars, { lines = [], zones = [], marks = [], title = '', font = 12 } = {}) {
+export function drawCandles(ctx, box, bars, { lines = [], zones = [], marks = [], title = '', font = 12, empty = '未有完成嘅 K 線' } = {}) {
   const { x, y, w, h } = box;
   ctx.save();
   ctx.fillStyle = C.bg; ctx.fillRect(x, y, w, h);
   if (!bars?.length) {
-    ctx.fillStyle = C.text; ctx.font = `${font}px ${FONT}`; ctx.fillText('未有完成嘅 K 線', x + 10, y + h / 2);
+    ctx.fillStyle = C.text; ctx.font = `${font}px ${FONT}`; ctx.fillText(empty, x + 10, y + h / 2);
+    if (title) { ctx.fillStyle = '#e2e8f0'; ctx.font = `600 ${font}px ${FONT}`; ctx.fillText(title, x + 8, y + font * 1.25); }
     ctx.restore(); return;
   }
   const pad = { l: 6, r: font * 5, t: font * 1.8, b: font * 1.6 };
