@@ -106,14 +106,16 @@ const wall = createChartWall($('#chartwall'), {
   // A Past setup (2026-11-30; auto-saved by the wall once Past Entry / SL / Target are drawn, 2026-12-01): snapshot + remove
   // the three Past marks, on the fresh copy (core/fred.mjs savePast). One save at a time: a second call would run on marks
   // the first save already removed.
+  // Returns true = saved, false = refused (sides), null = busy or the save failed (status.note has the reason).
   async savePast(sym) {
-    if (pastBusy) return;
+    if (pastBusy) return null;
     pastBusy = true;
     try {
       await flushMarks();
       let ok = null; // null = mutate failed before the callback ran: keep its own 儲存失敗 note
       await mutate(n => { ok = !!savePast(n, sym, Date.now()); });
       if (ok === false) { status.note = 'Past：SL 同 Target 要喺 Entry 兩邊'; render(); }
+      return ok;
     } finally { pastBusy = false; }
   },
   // 我平咗倉 from a tile: his running (filled) plan of the symbol.
@@ -129,14 +131,16 @@ closeDlg.addEventListener('keydown', e => e.stopPropagation()); // desk / wall s
 function askClose(id) {
   const p = (state.fred?.plans ?? []).find(x => x.id === id && x.status === 'filled');
   if (!p) return;
+  // Times are 1m bar close times (the walk's t): the fill minute's close is the earliest close he can enter.
   const px = scanMap[p.symbol]?.price ?? fredMap[p.symbol]?.at(-1)?.c, d = new Date();
-  const local = new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 16);
+  const local = t => new Date(t - new Date(t).getTimezoneOffset() * 6e4).toISOString().slice(0, 16).replace('T', ' ');
   closeDlg.dataset.id = p.id;
   closeDlg.innerHTML = `<form method="dialog">
     <h3>我平咗倉 · ${esc(p.symbol.replace('USDT', ''))} ${zh.side(p.direction)}</h3>
-    <p class="muted">入場 ${fmt(p.fill)} · SL ${fmt(p.stop)} · Target ${fmt(p.target)}</p>
+    <p class="muted">入場 ${fmt(p.fill)} @ ${local(p.fillAt)} · SL ${fmt(p.stop)} · Target ${fmt(p.target)}</p>
+    <p class="muted">平倉時間要喺 ${local(p.fillAt)} 或之後，唔可以喺未來。</p>
     <label>平倉價<input name="price" type="number" step="any" min="0" required value="${Number.isFinite(px) ? px : ''}"></label>
-    <label>平倉時間<input name="at" type="datetime-local" required value="${local}"></label>
+    <label>平倉時間<input name="at" type="datetime-local" required value="${local(+d).replace(' ', 'T')}"></label>
     <p class="warn" data-err aria-live="polite"></p>
     <p><button value="ok">確認平倉</button> <button value="cancel" formnovalidate>取消</button></p></form>`;
   closeDlg.showModal();

@@ -557,7 +557,11 @@ export function createChartWall(root, api) {
     const [en, sl, tp] = ['en', 'sl', 'tp'].map(t => marksOf(sym).filter(o => o.type === t && o.mode === 'past').at(-1));
     if (!en || !sl || !tp) return;
     if (!((tp.p1 - en.p1) * (en.p1 - sl.p1) > 0)) return hint('Past：SL 同 Target 要喺 Entry 兩邊');
-    api.savePast(sym).then(() => { redraw(); hint(`已經將 ${short(sym)} 存做 Past setup（紫色淡線）。`); });
+    api.savePast(sym).then(ok => {
+      redraw();
+      hint(ok ? `已經將 ${short(sym)} 存做 Past setup（紫色淡線）。` : ok === false ? 'Past：SL 同 Target 要喺 Entry 兩邊'
+        : '未存到 Past setup（儲存緊或者儲存失敗），再畫一次 Past Entry / SL / Target 其中一條就會再試。');
+    });
   }
   function setMode(m, say = true) {
     mode = m; LS.set('asd_fred_mode', m);
