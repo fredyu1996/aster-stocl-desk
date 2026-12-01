@@ -103,8 +103,9 @@ const wall = createChartWall($('#chartwall'), {
         : `${sym.replace(/USDT$/, '')} 做唔到：${zh.rsn(r.why)}`;
     }).then(() => msg || status.note);
   },
-  // Fred saves a finished setup (2026-11-30): snapshot + remove the three marks, on the fresh copy (core/fred.mjs savePast).
-  // One save at a time: a double-click would run on marks the first save already removed (spurious 「要畫齊…」).
+  // A Past setup (2026-11-30; auto-saved by the wall once Past Entry / SL / Target are drawn, 2026-12-01): snapshot + remove
+  // the three Past marks, on the fresh copy (core/fred.mjs savePast). One save at a time: a second call would run on marks
+  // the first save already removed.
   async savePast(sym) {
     if (pastBusy) return;
     pastBusy = true;
@@ -112,10 +113,9 @@ const wall = createChartWall($('#chartwall'), {
       await flushMarks();
       let ok = null; // null = mutate failed before the callback ran: keep its own 儲存失敗 note
       await mutate(n => { ok = !!savePast(n, sym, Date.now()); });
-      if (ok === false) { status.note = '要畫齊 Entry / SL / Target，SL 同 Target 喺 Entry 兩邊'; render(); }
+      if (ok === false) { status.note = 'Past：SL 同 Target 要喺 Entry 兩邊'; render(); }
     } finally { pastBusy = false; }
   },
-  pastBusy: () => pastBusy,
   // 我平咗倉 from a tile: his running (filled) plan of the symbol.
   closeFred(sym) { const p = (state.fred?.plans ?? []).findLast(x => x.symbol === sym && x.status === 'filled'); if (p) askClose(p.id); },
   onClose() { render(); },
