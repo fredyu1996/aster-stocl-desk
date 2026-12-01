@@ -135,6 +135,16 @@ export const fredSymbols = state => [...new Set([
     || (!((state.fred.rev ?? 0) >= FRED_REV) && p.status === 'cancelled' && p.reason !== 'past')).map(p => p.symbol),
   ...Object.entries(state?.marks ?? {}).filter(([s, m]) => planOf(s, m, state.cfg ?? {})).map(([s]) => s)])];
 
+// East-wall 我 cards (交易直播): filled plans, pending plans still matching their symbol's current Coming marks (an edited or
+// erased one is cancelled next cycle), then a display-only draft (`draft: true`) for complete Coming marks no plan has
+// yet, so a just-drawn setup shows before the next cycle. Drafts are never written to state (only trackFred adds plans).
+export function liveFredPlans(state, now = Date.now()) {
+  const plans = state?.fred?.plans ?? [], known = new Set(plans.map(p => p.id));
+  const current = Object.fromEntries(Object.entries(state?.marks ?? {}).map(([s, m]) => [s, planOf(s, m, state.cfg ?? {}, now)]));
+  return [...plans.filter(p => p.status === 'filled' || (p.status === 'pending' && current[p.symbol]?.id === p.id)),
+    ...Object.values(current).filter(p => p && !known.has(p.id)).sort((a, b) => a.activeAfter - b.activeAfter).map(p => ({ ...p, draft: true }))];
+}
+
 export function fredSummary(plans = []) {
   const closed = plans.filter(isClosed);
   const wins = closed.filter(p => p.status === 'won' || (p.status === 'closed' && p.r > 0)).length;

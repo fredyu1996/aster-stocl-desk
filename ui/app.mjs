@@ -106,15 +106,15 @@ const wall = createChartWall($('#chartwall'), {
   // A Past setup (2026-11-30; auto-saved by the wall once Past Entry / SL / Target are drawn, 2026-12-01): snapshot + remove
   // the three Past marks, on the fresh copy (core/fred.mjs savePast). One save at a time: a second call would run on marks
   // the first save already removed.
-  // Returns true = saved, false = refused (sides), null = busy or the save failed (status.note has the reason).
+  // Returns true = saved, null = busy, the save failed (status.note has the reason) or the fresh copy has no complete
+  // Past Entry / SL / Target (nothing written; the wall checked the sides before calling).
   async savePast(sym) {
     if (pastBusy) return null;
     pastBusy = true;
     try {
       await flushMarks();
-      let ok = null; // null = mutate failed before the callback ran: keep its own 儲存失敗 note
-      await mutate(n => { ok = !!savePast(n, sym, Date.now()); });
-      if (ok === false) { status.note = 'Past：SL 同 Target 要喺 Entry 兩邊'; render(); }
+      let ok = null;
+      await mutate(n => { ok = savePast(n, sym, Date.now()) ? true : null; return ok; });
       return ok;
     } finally { pastBusy = false; }
   },
@@ -274,12 +274,13 @@ async function refresh() {
 }
 
 // Apply a change to the account (reviews, rules, settings): local storage, or read → change → write on the data repo.
+// `fn` returning null = nothing to change: no write (update() skips; the view still takes the fresh copy).
 async function mutate(fn) {
   const store_ = st();
-  const apply = s => { const n = normalize(s); fn(n); n.picks = choosePicks(n.scan, pickInput(n)); n.rules.proposals = learn(n.trades, n.reviews, { ...n.rules.decided, ...Object.fromEntries(n.rules.active.map(r => [ruleKey(r), 'active'])) }); return n; };
+  const apply = s => { const n = normalize(s); if (fn(n) === null) return null; n.picks = choosePicks(n.scan, pickInput(n)); n.rules.proposals = learn(n.trades, n.reviews, { ...n.rules.decided, ...Object.fromEntries(n.rules.active.map(r => [ruleKey(r), 'active'])) }); return n; };
   try {
-    if (store_) state = normalize((await update(store_, s => persistable(apply(s)))).state);
-    else { state = apply(state); LS.set('asd_state', persistable(state)); }
+    if (store_) state = normalize((await update(store_, s => { const n = apply(s); return n && persistable(n); })).state);
+    else { const n = apply(state); if (n) { state = n; LS.set('asd_state', persistable(state)); } }
     status.note = '';
   } catch (e) { status.note = `儲存失敗：${e.message}`; }
   render();
