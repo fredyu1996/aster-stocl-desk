@@ -192,6 +192,39 @@ test('github store writes a parentless commit and refuses when the ref moved', a
   await assert.rejects(st.write({}, ref), Conflict);
 });
 
+// GitHub answers the authenticated ref GET with `Cache-Control: private, max-age=60`; a browser serves it from its HTTP
+// cache unless the request says no-store. This fake emulates that cache (no-store bypasses it) and records every request.
+test('github store bypasses the browser cache, so a writer whose ref moved retries on fresh data', async () => {
+  let ref = null, n = 0;
+  const objs = {}, cached = {}, seen = [];
+  const ok = x => ({ ok: true, status: 200, json: async () => x });
+  const fetchImpl = async (url, opts) => {
+    seen.push(opts);
+    const u = new URL(url).pathname.replace('/repos/o/r', ''), data = opts.body && JSON.parse(opts.body), id = () => `s${++n}`;
+    if (opts.method === 'GET' && u.startsWith('/git/ref/')) {
+      if (opts.cache !== 'no-store' && cached[u]) return ok(cached[u]);
+      return ref ? ok(cached[u] = { object: { sha: ref } }) : { ok: false, status: 404 };
+    }
+    if (opts.method === 'GET') return ok(objs[u.split('/').pop()]);
+    if (u === '/git/blobs') { const s = id(); objs[s] = { content: Buffer.from(data.content).toString('base64') }; return ok({ sha: s }); }
+    if (u === '/git/trees') { const s = id(); objs[s] = { tree: data.tree }; return ok({ sha: s }); }
+    if (u === '/git/commits') { const s = id(); objs[s] = { tree: { sha: data.tree } }; return ok({ sha: s }); }
+    ref = data.sha; return ok({}); // POST /git/refs or PATCH /git/refs/heads/… (another URL: no cache invalidation)
+  };
+  const a = store({ token: 'x', repo: 'o/r', fetchImpl }), b = store({ token: 'x', repo: 'o/r', fetchImpl });
+  await a.write({ marks: [] }, null);
+  // b reads; before b writes, a saves a mark. b's write must see the moved ref, retry and keep a's mark.
+  let calls = 0;
+  const { state } = await update(b, async s => {
+    if (calls++ === 0) await update(a, x => ({ marks: [...x.marks, 'a'] }));
+    return { marks: [...s.marks, 'b'] };
+  });
+  assert.equal(calls, 2);
+  assert.deepEqual(state.marks, ['a', 'b']);
+  assert.deepEqual((await a.read()).state.marks, ['a', 'b']);
+  assert.ok(seen.length > 10 && seen.every(o => o.cache === 'no-store'));
+});
+
 test('persistable state drops chart payloads', () => {
   const s = run(freshState(), bars([[100.4, 100.6, 100.5]]), T0 + MIN + 1);
   s.scan = [{ symbol: 'X', h1: [1], m15: [1], m5: [1] }];

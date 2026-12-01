@@ -11,8 +11,10 @@ const b64decode = s => {
 
 export function store({ token, repo, branch = 'stocks-state', path = 'stock-desk-state.json', fetchImpl = globalThis.fetch }) {
   const api = async (method, url, body) => {
+    // no-store: GitHub answers the ref GET with `Cache-Control: private, max-age=60`; from the HTTP cache a browser would
+    // hand read() and write()'s conflict check a stale head, and the force PATCH would wipe saves made in that minute.
     const res = await fetchImpl(`https://api.github.com/repos/${repo}${url}`, {
-      method, body: body && JSON.stringify(body), signal: AbortSignal.timeout(20_000),
+      method, body: body && JSON.stringify(body), signal: AbortSignal.timeout(20_000), cache: 'no-store',
       headers: { Authorization: `Bearer ${token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28',
         ...(body ? { 'Content-Type': 'application/json' } : {}) },
     });

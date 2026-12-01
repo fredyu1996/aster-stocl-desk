@@ -559,7 +559,7 @@ export function createChartWall(root, api) {
     if (!((tp.p1 - en.p1) * (en.p1 - sl.p1) > 0)) return hint('Past：SL 同 Target 要喺 Entry 兩邊');
     api.savePast(sym).then(ok => {
       redraw();
-      hint(ok ? `已經將 ${short(sym)} 存做 Past setup（紫色淡線）。` : ok === false ? 'Past：SL 同 Target 要喺 Entry 兩邊'
+      hint(ok ? `已經將 ${short(sym)} 存做 Past setup（紫色淡線）。`
         : '未存到 Past setup（儲存緊或者儲存失敗），再畫一次 Past Entry / SL / Target 其中一條就會再試。');
     });
   }
