@@ -131,12 +131,12 @@ function openWall(sym) {
   wall.show(sym);
 }
 
-// 1h bars around each charted Past setup ([t1 − 48 h, t1 + 24 h]) and closed plan ([fill − 48 h, exit + 24 h]) for its
-// review-wall chart (fredCharts): one attempt per id per page load, no retry.
+// 1h bars around each charted Past setup ([t1 − 48 h, (事後 exit ?? t1) + 24 h]) and closed plan ([fill − 48 h, exit + 24 h])
+// for its review-wall chart (fredCharts): one attempt per id per page load, no retry.
 const pastBars = {}, pastTried = new Set();
 function loadPastBars() {
   for (const p of fredCharts(state)) {
-    const win = p.kind === 'past' ? [p.t1 - 48 * 3600e3, p.t1 + 24 * 3600e3]
+    const win = p.kind === 'past' ? [p.t1 - 48 * 3600e3, (p.miss?.hind?.exitAt ?? p.t1) + 24 * 3600e3]
       : p.fillAt && p.exitAt ? [p.fillAt - 48 * 3600e3, p.exitAt + 24 * 3600e3] : null;
     if (!win || pastTried.has(p.id)) continue;
     pastTried.add(p.id);

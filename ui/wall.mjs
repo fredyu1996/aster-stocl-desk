@@ -536,7 +536,7 @@ export function createChartWall(root, api) {
   // Coming / Past label of the active symbol (Fred 2026-11-30: 「整個coming/past標籤」), refreshed with the button.
   function comingLabel() {
     const f = active && fredStatus(api.state(), active);
-    $('[data-coming]').textContent = f ? `Coming · ${zh.COMING[f.coming]}${f.past ? ` · Past ×${f.past}` : ''}` : '';
+    $('[data-coming]').textContent = f ? `Coming · ${zh.COMING[f.coming] ?? ''}${f.past ? ` · Past ×${f.past}` : ''}` : '';
   }
   function redraw(sym) { if (sym) charts[sym]?.draw(); else for (const c of Object.values(charts)) c.draw(); headers(); pastBtn(); comingLabel(); }
 

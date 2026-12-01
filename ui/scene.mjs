@@ -31,13 +31,13 @@ function clip(ctx, s, max) {
   return `${s}…`;
 }
 
-// Fred's review-wall charts, at most FRED_CHARTS: open Coming plans (filled, then pending; newest first), the newest Past
-// setups (shownPast), closed plans by exit (newest first), cancelled ones only when nothing else. ui/app.mjs loads 1h bars
-// for the Past and closed ones by id.
+// Fred's review-wall charts (覆盤 first), at most FRED_CHARTS: closed plans by exit (newest first), the newest Past setups
+// (shownPast), open Coming plans (filled, then pending; newest first), cancelled ones only when nothing else. ui/app.mjs
+// loads 1h bars for the closed and Past ones by id.
 export function fredCharts(s) {
   const plans = s.fred?.plans ?? [], newest = st => plans.filter(p => p.status === st).reverse();
   const closed = plans.filter(p => p.status === 'won' || p.status === 'lost').sort((a, b) => b.exitAt - a.exitAt);
-  return [...newest('filled'), ...newest('pending'), ...shownPast(s), ...closed, ...newest('cancelled')].slice(0, FRED_CHARTS);
+  return [...closed, ...shownPast(s), ...newest('filled'), ...newest('pending'), ...newest('cancelled')].slice(0, FRED_CHARTS);
 }
 
 export function createWorld(canvas, { onPick }) {
@@ -289,7 +289,10 @@ export function createWorld(canvas, { onPick }) {
     header(ctx, w, `交易直播 · 持倉 ${open} · 掛單 ${bots.length - open}${mine ? ` · 我嘅 plan ${mine}` : ''} · PMR ${money(a.equity)}（${pct((a.equity / a.start - 1) * 100)}）· SMC ${m?.equity != null ? money(m.equity) : '—'}`, '#ffd166', 48);
     const areaW = w - FEED_W - 40, cw = areaW / LIVE_COLS, ch = h - LIVE_TOP - 16;
     POS.cards = [];
-    items.slice(0, LIVE_COLS).forEach((p, i) => {
+    // Never hide all of Fred's cards: when the traders fill every slot, his newest plan takes the last one.
+    let shown = items.slice(0, LIVE_COLS);
+    if (mine && !shown.some(x => x.who === '我')) shown = [...shown.slice(0, LIVE_COLS - 1), items.at(-1)];
+    shown.forEach((p, i) => {
       const x = 20 + i * cw, y = LIVE_TOP, bw = cw - 20, chartH = ch - 150;
       ctx.fillStyle = '#0d1426'; ctx.fillRect(x, y, bw, ch);
       const col = p.who === 'SMC' ? '#f472b6' : p.who === '我' ? '#c084fc' : '#818cf8', m5 = view.scanMap[p.symbol]?.m5 ?? [];
@@ -318,7 +321,7 @@ export function createWorld(canvas, { onPick }) {
       ty += 42; ctx.fillStyle = '#94a3b8'; ctx.font = `28px ${FONT}`; ctx.fillText(clip(ctx, p.setup, bw - 40), x + 24, ty);
       POS.cards.push(p.panel);
     });
-    if (items.length > LIVE_COLS) { ctx.fillStyle = '#94a3b8'; ctx.font = `28px ${FONT}`; ctx.textAlign = 'right'; ctx.fillText(`仲有 ${items.length - LIVE_COLS} 單 · 撳去 Trader panel 睇`, areaW + 10, LIVE_TOP - 14); ctx.textAlign = 'left'; }
+    if (items.length > shown.length) { ctx.fillStyle = '#94a3b8'; ctx.font = `28px ${FONT}`; ctx.textAlign = 'right'; ctx.fillText(`仲有 ${items.length - shown.length} 單 · 撳去 Trader panel 睇`, areaW + 10, LIVE_TOP - 14); ctx.textAlign = 'left'; }
     if (!items.length) drawWaiting(ctx, view, 20, LIVE_TOP, areaW - 20, ch);
     drawFeed(ctx, view, w - FEED_W - 10, LIVE_TOP, FEED_W - 10, ch);
     POS.t.needsUpdate = true;
@@ -386,7 +389,7 @@ export function createWorld(canvas, { onPick }) {
       ctx.fillText(rv ? `你畀 ${rv.grade ?? '—'} · ${rv.agree === false ? '唔同意' : '同意'}` : '未覆盤', x + 24, y + chi - 30);
     });
     if (!trades.length) { ctx.fillStyle = '#64748b'; ctx.font = `40px ${FONT}`; ctx.fillText('平咗倉嘅單會喺呢度出現，等你評分同覆盤。', 40, h / 2); }
-    // Fred's paper plans (Fred 2026-11-30): open Coming plans, the latest Past setups, then closed plans (fredCharts).
+    // Fred's paper plans (Fred 2026-11-30): closed plans, the latest Past setups, then open Coming plans (fredCharts).
     // Past setups and closed plans use 1h bars around their own time (app.mjs, `pastBars` by id) with his marks at close
     // (`marksAt`) and up to 3 trade-review verdicts; open plans use the live 1h bars.
     const plans = fredCharts(s);
@@ -399,7 +402,8 @@ export function createWorld(canvas, { onPick }) {
       const closed = past ? hind?.result === 'target' || hind?.result === 'stop' : p.status === 'won' || p.status === 'lost';
       const fillAt = past ? hind?.fillAt : p.fillAt, exitAt = past ? hind?.exitAt : p.exitAt;
       const win = view.pastBars?.[p.id];
-      const bars = past ? (win ?? []).slice(-60) : closed && win ? win : (view.fredMap?.[p.symbol] ?? view.scanMap[p.symbol]?.h1 ?? []).slice(-60);
+      // a resolved Past / closed window runs to exit + 24 h: kept whole so the entry stays on the chart
+      const bars = closed && win ? win : past ? (win ?? []).slice(-60) : (view.fredMap?.[p.symbol] ?? view.scanMap[p.symbol]?.h1 ?? []).slice(-60);
       const from = past ? p.t1 : p.fillAt ?? p.activeAfter;
       const ov = { lines: [{ price: p.entry, color: C.entry, label: 'E', from }, { price: p.stop, color: C.stop, label: 'SL', from }, { price: p.target, color: C.target, label: 'TP', from }],
         zones: [], marks: [fillAt && { t: fillAt, price: p.fill ?? p.entry, color: C.entry },
