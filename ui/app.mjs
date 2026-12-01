@@ -141,7 +141,8 @@ function loadPastBars() {
     if (!win || pastTried.has(p.id)) continue;
     pastTried.add(p.id);
     asterGet(`/fapi/v1/${state.cfg.pmrSource === 'mark' ? 'markPriceKlines' : 'klines'}`, { symbol: p.symbol, interval: '1h', startTime: win[0], endTime: win[1], limit: 1500 })
-      .then(rows => { pastBars[p.id] = rows.map(k => ({ t: +k[0], o: +k[1], h: +k[2], l: +k[3], c: +k[4] })).filter(b => b.c > 0); render(); }).catch(() => {});
+      .then(rows => { pastBars[p.id] = rows.map(k => ({ t: +k[0], o: +k[1], h: +k[2], l: +k[3], c: +k[4] })).filter(b => b.c > 0); render(); })
+      .catch(() => { pastBars[p.id] = null; render(); }); // null = failed: the chart says so instead of showing live bars
   }
 }
 function render() {

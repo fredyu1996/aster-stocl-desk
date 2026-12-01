@@ -392,9 +392,11 @@ export function createWorld(canvas, { onPick }) {
       const m = p.miss, ok = m && !m.error, hind = ok ? m.hind : null;
       const closed = past ? hind?.result === 'target' || hind?.result === 'stop' : p.status === 'won' || p.status === 'lost';
       const fillAt = past ? hind?.fillAt : p.fillAt, exitAt = past ? hind?.exitAt : p.exitAt;
-      const win = view.pastBars?.[p.id];
-      // a resolved Past / closed window runs to exit + 24 h: kept whole so the entry stays on the chart
-      const bars = closed && win ? win : past ? (win ?? []).slice(-60) : (view.fredMap?.[p.symbol] ?? view.scanMap[p.symbol]?.h1 ?? []).slice(-60);
+      // Closed / Past charts use only their own window (undefined = loading, null = failed), never the live 1h bars.
+      // A resolved Past / closed window runs to exit + 24 h: kept whole so the entry stays on the chart.
+      const own = past || closed, win = view.pastBars?.[p.id], got = Array.isArray(win);
+      const bars = own ? (!got ? [] : closed ? win : win.slice(-60)) : (view.fredMap?.[p.symbol] ?? view.scanMap[p.symbol]?.h1 ?? []).slice(-60);
+      const empty = own && !got ? (win === null ? '載入失敗，reload 再試' : '載入緊…') : undefined;
       const from = past ? p.t1 : p.fillAt ?? p.activeAfter;
       const ov = { lines: [{ price: p.entry, color: C.entry, label: 'E', from }, { price: p.stop, color: C.stop, label: 'SL', from }, { price: p.target, color: C.target, label: 'TP', from }],
         zones: [], marks: [fillAt && { t: fillAt, price: p.fill ?? p.entry, color: C.entry },
@@ -413,7 +415,7 @@ export function createWorld(canvas, { onPick }) {
       if (warn) rows.push(warn);
       const ch = h - 128 - (rows.length ? rows.length * 36 + 24 : 0);
       const res = past ? (ok ? ` · 事後 ${hindZh(hind)}` : '') : closed ? ` · ${p.r >= 0 ? '+' : ''}${p.r.toFixed(2)}R` : ` · R:R ${p.rr.toFixed(1)}`;
-      drawCandles(ctx, { x, y: 116, w: fw - 16, h: ch }, bars, { ...ov, font: 26, title: `${name} · ${past ? 'Past' : fredSt(p)}${res}` });
+      drawCandles(ctx, { x, y: 116, w: fw - 16, h: ch }, bars, { ...ov, font: 26, empty, title: `${name} · ${past ? 'Past' : fredSt(p)}${res}` });
       ctx.font = `26px ${FONT}`;
       rows.forEach((t, j) => { ctx.fillStyle = t === warn ? '#fbbf24' : '#cbd5e1'; ctx.fillText(clip(ctx, t, tw), tx, 116 + ch + 34 + j * 36); });
     });
