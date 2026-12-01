@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { C, FONT, drawCandles, fmt, hhmm, marksOverlay, money, pct, statusColor, tradeOverlay } from './charts.mjs';
 import { dec, evt, ex, fredSt, hindZh, missV, pat, rec, reviewSt, rsn, st, zone } from './zh.mjs';
-import { FRED_CHARTS, fredCharts, isClosed } from '../core/fred.mjs';
+import { FRED_CHARTS, fredCharts, isClosed, liveFredPlans } from '../core/fred.mjs';
 
 export const DESKS = [
   { id: 'screener', key: '1', name: 'Screener 篩選', role: '1H 形態 → 15m POI → 5m 入場', color: 0x38bdf8, x: -6, z: -4 },
@@ -263,8 +263,9 @@ export function createWorld(canvas, { onPick }) {
         r: d * (now - p.entry) / Math.abs(p.entry - (p.stop0 ?? p.stop)), setup: `${p.tf ?? ''} ${p.zoneKind ?? ''}${p.tp1 ? ' · 已平一半' : ''}` };
     });
     // 我嘅 plan (Fred 2026-11-30: 「我想可以係交易直播果到睇到我現時既trade」): his filled / pending plans after the traders'.
-    // Price = live scan, else the last 1h close loaded for his plans; none → R / distance 「—」.
-    const mine = (s.fred?.plans ?? []).filter(p => p.status === 'filled' || p.status === 'pending').map(p => {
+    // Price = live scan, else the last 1h close loaded for his plans; none → R / distance 「—」. Just-drawn Coming marks show
+    // as a draft card until the next cycle adds the plan (liveFredPlans, display only).
+    const mine = liveFredPlans(s).map(p => {
       const now = px(p.symbol) ?? view.fredMap?.[p.symbol]?.at(-1)?.c ?? null, ok = Number.isFinite(now), open = p.status === 'filled';
       return { ...p, entryAt: p.fillAt, kind: open ? 'OPEN' : 'PENDING', who: '我', panel: `fred:${p.symbol}`, now,
         r: open && ok ? p.direction * (now - (p.fill ?? p.entry)) / p.riskUnit : null, gap: ok ? (p.entry - now) / now * 100 : null,
@@ -304,7 +305,7 @@ export function createWorld(canvas, { onPick }) {
         ctx.fillStyle = '#cbd5e1'; ctx.font = `30px ${FONT}`; ctx.fillText(clip(ctx, ` · 而家 ${fmt(p.now)} · 揸咗 ${held(p.entryAt)}`, bw - 60 - rw), x + 24 + rw, ty);
       } else if (p.who === '我') {
         ctx.fillStyle = '#fbbf24'; ctx.font = `30px ${FONT}`;
-        ctx.fillText(clip(ctx, `等入場 · 而家 ${fmt(p.now)} · 離入場 ${Number.isFinite(p.gap) ? `${Math.abs(p.gap).toFixed(2)}%` : '—'}`, bw - 40), x + 24, ty);
+        ctx.fillText(clip(ctx, `${p.draft ? '等入場（等緊 cycle）' : '等入場'} · 而家 ${fmt(p.now)} · 離入場 ${Number.isFinite(p.gap) ? `${Math.abs(p.gap).toFixed(2)}%` : '—'}`, bw - 40), x + 24, ty);
       } else {
         ctx.fillStyle = '#fbbf24'; ctx.font = `30px ${FONT}`;
         ctx.fillText(clip(ctx, `等成交 · 而家 ${fmt(p.now)} · ${p.plan?.expiresAt ? `${hhmm(p.plan.expiresAt)} 前有效` : ''}`, bw - 40), x + 24, ty);

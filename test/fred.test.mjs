@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { cycle, freshState, normalize } from '../core/desk.mjs';
-import { closeManual, deletePast, FRED_REV, fredCharts, fredSummary, fredStatus, fredSymbols, planOf, savePast, trackFred } from '../core/fred.mjs';
+import { closeManual, deletePast, FRED_REV, fredCharts, fredSummary, fredStatus, fredSymbols, liveFredPlans, planOf, savePast, trackFred } from '../core/fred.mjs';
 import { applyMiss, hindsight, pickPast } from '../core/miss.mjs';
 import { MIN } from '../core/pmr.mjs';
 
@@ -430,4 +430,32 @@ test('closeManual before the last walked bar drops the walk MAE / MFE (they incl
   const q = filledLong().fred.plans[0], s2 = filledLong();
   closeManual(s2, s2.fred.plans[0].id, { price: 100.3, at: s2.fred.plans[0].checkedTo, now: T0 + 4 * MIN });
   assert.deepEqual([s2.fred.plans[0].mfe, s2.fred.plans[0].mae], [q.mfe, q.mae], 'closed at the last walked bar: kept');
+});
+
+test('liveFredPlans: complete Coming marks with no plan yet show as a display-only draft; never Past marks or a known id', () => {
+  const s = state(marks());
+  const [d] = liveFredPlans(s, AT);
+  assert.equal(d.id, 'e1-s1-t1');
+  assert.equal(d.draft, true);
+  assert.equal(d.status, 'pending');
+  assert.deepEqual(s.fred.plans, []); // never written to state
+  assert.deepEqual(liveFredPlans(state(asPast(marks())), AT), []);
+  assert.deepEqual(liveFredPlans(state(marks().filter(m => m.type !== 'tp')), AT), []);
+  step(s, [[100.5, 101]]); // the cycle adds the plan: the draft gives way to it
+  assert.deepEqual(liveFredPlans(s, AT).map(p => [p.id, !!p.draft]), [['e1-s1-t1', false]]);
+  // a cancelled or closed plan with the same id: no draft either
+  s.fred.plans[0].status = 'cancelled';
+  assert.deepEqual(liveFredPlans(s, AT), []);
+});
+
+test('liveFredPlans: an edited pending plan is replaced by the draft (one card); filled plans always show', () => {
+  const s = step(state(marks()), [[100.5, 101]]);
+  s.marks.NVDAUSDT = marks(100, 98, 102, ['e1', 's2', 't1'], AT + MIN);
+  assert.deepEqual(liveFredPlans(s, AT).map(p => [p.id, !!p.draft]), [['e1-s2-t1', true]]);
+  s.marks.NVDAUSDT = []; // erased: the pending plan is cancelled next cycle, so it is hidden now
+  assert.deepEqual(liveFredPlans(s, AT), []);
+  const f = step(state(marks()), [[100.5, 101], [100.6, 101], [99.9, 100.4]]);
+  assert.equal(f.fred.plans[0].status, 'filled');
+  f.marks.NVDAUSDT = marks(100, 98, 103, ['e2', 's2', 't2'], AT + 3 * MIN);
+  assert.deepEqual(liveFredPlans(f, AT).map(p => [p.id, p.status, !!p.draft]), [['e1-s1-t1', 'filled', false], ['e2-s2-t2', 'pending', true]]);
 });
