@@ -73,8 +73,8 @@ test('zone: no marks snapshot = unknown, left out of zone stats', () => {
   assert.ok(r.verdicts.includes('冇記錄你嘅標記'));
   assert.ok(!r.verdicts.includes('入場位唔喺你畫嘅 OB / FVG 入面'));
   const st = drawStats([{ status: 'lost', review: r }]);
-  assert.deepEqual([st.n, st.byOutcome.lost.slAtr, st.byOutcome.lost.zoneWidthAtr, st.byTf], [1, 2, null, {}]);
-  assert.equal(st.byZone.OB.n + st.byZone.FVG.n, 0);
+  assert.deepEqual([st.n, st.coming.byOutcome.lost.slAtr, st.coming.byOutcome.lost.zoneWidthAtr, st.coming.byTf], [1, 2, null, {}]);
+  assert.equal(st.coming.byZone.OB.n + st.coming.byZone.FVG.n, 0);
 });
 
 test('zone: firstRetest', () => {
@@ -89,6 +89,11 @@ test('zone: firstRetest', () => {
   const won = review(plan({ status: 'won', exitAt: T0 + 2 * H + MIN }), { [T0]: [99.9, 100.6], [T0 - 5 * H]: [100.1, 100.6], [T0 + 2 * H]: [100.5, 102.1] });
   assert.equal(won.zone.firstRetest, false);
   assert.ok(won.verdicts.includes('唔係第一次回踩都贏'));
+  // the fill's own approach: minutes walking into the zone before the fill bar are not an earlier retest
+  const walk = { ...base(), [T0 - 3 * MIN]: [100.25, 100.6], [T0 - 2 * MIN]: [100.15, 100.4], [T0 - MIN]: [100.05, 100.3] };
+  assert.equal(review(plan(), walk).zone.firstRetest, true);
+  // a genuine earlier touch that left the zone again (above) before that approach is
+  assert.equal(review(plan(), { ...walk, [T0 - 3 * H]: [100.1, 100.6] }).zone.firstRetest, false);
 });
 
 test('zone: fib retracement of the entry from the latest fib drawn before the fill', () => {
@@ -126,8 +131,14 @@ test('sl: hunted = stopped, then the target within 24 h', () => {
   assert.equal(h.sl.hunted, true);
   assert.equal(h.sl.huntedAfterH, 3);
   assert.ok(h.verdicts.some(v => v.startsWith('SL 2 ATR，打咗之後 3 粒鐘去到 Target') && v.includes('俾人掃 stop')));
+  assert.equal(h.sl.pastStopAtr, 0.2); // the stop bar's low 98.9: 0.1 beyond the stop / ATR 0.5
   const late = review(plan(), { ...base(), [T0 + 27 * H]: [100.5, 102.1] });
-  assert.deepEqual([late.sl.hunted, late.sl.huntedAfterH], [false, null]);
+  assert.deepEqual([late.sl.hunted, late.sl.huntedAfterH, late.sl.pastStopAtr], [false, null, null]);
+  // hunted after a run 6 ATR past the stop: a wider SL would not have survived → neutral line, not 「SL 太緊」
+  const deep = review(plan(), { ...base(), [T0 + 3 * H]: [96, 100.6], [T0 + 5 * H]: [100.5, 102.1] });
+  assert.deepEqual([deep.sl.hunted, deep.sl.pastStopAtr], [true, 6]);
+  assert.ok(!deep.verdicts.some(v => v.includes('俾人掃 stop')));
+  assert.ok(deep.verdicts.includes('打咗 SL 之後 3 粒鐘去到 Target，但中間行過 SL 6 ATR → 唔係 SL 太緊，係方向 / timing'));
 });
 
 test('tp: atLiquidity via a confirmed swing high or a liq mark drawn before the fill', () => {
@@ -172,23 +183,38 @@ test('a resolved Past setup: fill time from hind.fillAt, MAE from the bars', () 
   assert.equal(r.tp.mfePct, 50);
 });
 
-test('drawStats: aggregates reviewed items by outcome, zone type and tf', () => {
-  const rv = (zone, slAtr, hunted, tpR, rev) => ({ zone, sl: { atr: slAtr, hunted }, tp: { r: tpR, reachedThenReversed: rev }, verdicts: [] });
+test('drawStats: Coming and Past apart, by outcome, zone type and tf; huntedRate counts only a tight SL', () => {
+  const rv = (zone, slAtr, hunted, tpR, rev, pastStopAtr = hunted ? 0.5 : null) =>
+    ({ zone, sl: { atr: slAtr, hunted, pastStopAtr }, tp: { r: tpR, reachedThenReversed: rev }, verdicts: [] });
+  const pastItem = (result, review) => ({ kind: 'past', miss: { hind: { result } }, review });
   const items = [
     { status: 'won', review: rv({ type: 'ob', tf: '1h', widthAtr: 1, depthPct: 20 }, 1, false, 2, false) },
     { status: 'lost', review: rv({ type: 'fvg', tf: '15m', widthAtr: 2, depthPct: 60 }, 0.5, true, 3, false) },
-    { kind: 'past', miss: { hind: { result: 'stop' } }, review: rv(null, 0.7, false, 2, true) },
+    { status: 'lost', review: rv({ type: 'ob', tf: '15m', widthAtr: 1, depthPct: 40 }, 1.5, true, 1, false, 3) }, // hunted after a deep run
+    pastItem('stop', rv(null, 0.7, false, 2, true)),
+    pastItem('target', rv({ type: 'ob', tf: '1h', widthAtr: 1, depthPct: 50 }, 1.2, false, 2, false)),
     { status: 'won' },
     { status: 'lost', review: { at: 1, error: 'no bars' } },
   ];
   assert.deepEqual(drawStats(items), {
-    n: 3,
-    byOutcome: { won: { n: 1, slAtr: 1, tpR: 2, zoneWidthAtr: 1, depthPct: 20 }, lost: { n: 2, slAtr: 0.6, tpR: 2.5, zoneWidthAtr: 2, depthPct: 60 } },
-    huntedRate: 0.5, reversedRate: 0.5,
-    byZone: { OB: { n: 1, winRate: 1 }, FVG: { n: 1, winRate: 0 } },
-    byTf: { '1h': { n: 1, winRate: 1 }, '15m': { n: 1, winRate: 0 } },
+    n: 5,
+    coming: {
+      n: 3,
+      byOutcome: { won: { n: 1, slAtr: 1, tpR: 2, zoneWidthAtr: 1, depthPct: 20 }, lost: { n: 2, slAtr: 1, tpR: 2, zoneWidthAtr: 1.5, depthPct: 50 } },
+      huntedRate: 0.5, reversedRate: 0,
+      byZone: { OB: { n: 2, winRate: 0.5 }, FVG: { n: 1, winRate: 0 } },
+      byTf: { '1h': { n: 1, winRate: 1 }, '15m': { n: 2, winRate: 0 } },
+    },
+    past: {
+      n: 2,
+      byOutcome: { won: { n: 1, slAtr: 1.2, tpR: 2, zoneWidthAtr: 1, depthPct: 50 }, lost: { n: 1, slAtr: 0.7, tpR: 2, zoneWidthAtr: null, depthPct: null } },
+      huntedRate: 0, reversedRate: 1,
+      byZone: { OB: { n: 1, winRate: 1 }, FVG: { n: 0, winRate: null } },
+      byTf: { '1h': { n: 1, winRate: 1 } },
+    },
   });
-  assert.equal(drawStats([]).n, 0);
+  const none = drawStats([]);
+  assert.deepEqual([none.n, none.coming.n, none.past.n, none.coming.huntedRate], [0, 0, 0, null]);
 });
 
 // ---- Task 3: one review per cycle, own fetch, errors stored ----

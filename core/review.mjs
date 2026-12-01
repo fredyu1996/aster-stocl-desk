@@ -1,7 +1,8 @@
 // Fred's trade review (2026-11-30: 「點簡OB, FVG, 點放target 同SL」): features of his zone, SL and target on one closed plan
 // or resolved Past setup, plus a few fixed Cantonese verdicts; drawStats aggregates them for the Digest. Pure, record only.
 // No look-ahead: "what he saw" (zone pick, freshness, ATR, swings, fib, liquidity) uses marks with `at` <= fill time and
-// 1m bars closed <= fill time; MAE / MFE / penetration / brokeClose use bars fill → exit; `hunted` uses exit → exit + 24 h.
+// 1m bars closed <= fill time; MAE / MFE / penetration / brokeClose use bars fill → exit; `hunted` / `pastStopAtr` use
+// exit → exit + 24 h.
 import { fetchBars } from './aster.mjs';
 import { tfMs } from './miss.mjs';
 import { MIN } from './pmr.mjs';
@@ -10,6 +11,8 @@ const H = 60 * MIN;
 const HUNT_MS = 24 * H; // stop-hunt window after the exit
 const REVERSED_PCT = 80; // stopped after reaching this % of the target distance
 const LIQ_ATR = 0.2; // target within this × ATR of a swing / liq mark = at liquidity
+const HUNT_TIGHT_ATR = 1; // hunted with price at most this × ATR past the stop = 「SL 可能太緊」 (controller ruling 2026-11-30)
+const tightHunt = sl => !!sl?.hunted && sl.pastStopAtr != null && sl.pastStopAtr <= HUNT_TIGHT_ATR;
 const round = (x, d) => x == null || !Number.isFinite(x) ? null : Math.round(x * 10 ** d) / 10 ** d;
 
 // 1h bars (t = close time) from 1m bars closed <= at.
@@ -73,35 +76,39 @@ export function reviewTrade(item, { bars1m = [] } = {}) {
   if (zm) {
     const lo = Math.min(zm.p1, zm.p2), hi = Math.max(zm.p1, zm.p2), w = hi - lo;
     const near = d === 1 ? hi : lo, far = d === 1 ? lo : hi;
-    // Re-entries count only after price first left the zone: from the first 1m bar after the origin candle
-    // (min(t1, t2) + tf; the box's right edge is ignored, Fred drags boxes forward) wholly on the side price
-    // returns from (above for a long, below for a short), up to the fill bar (excluded).
+    // An earlier retest = a visit that touched the zone AND left it again on the return side (above for a long, below for
+    // a short) before the fill, after price first left it: the approach that reaches the entry is not one. From the first
+    // 1m bar after the origin candle (min(t1, t2) + tf; the box's right edge is ignored, Fred drags boxes forward) up to
+    // the fill bar (excluded).
     const origin = Math.min(zm.t1, zm.t2 ?? zm.t1) + tfMs(zm.tf);
-    let left = false, retouched = false;
+    let left = false, inside = false, visits = 0;
     for (const b of bars1m) {
       if (b.t - MIN < origin || b.t >= fillT) continue;
-      if (!left) left = d === 1 ? b.l > hi : b.h < lo;
-      else if (b.l <= hi && b.h >= lo) { retouched = true; break; }
+      const away = d === 1 ? b.l > hi : b.h < lo;
+      if (away) { if (inside) visits++; left = true; inside = false; } else if (left && b.l <= hi && b.h >= lo) inside = true;
     }
     const fib = marks.filter(m => m.type === 'fib' && Number.isFinite(m.p2) && m.p2 !== m.p1).at(-1);
     zone = {
       type: zm.type, tf: zm.tf, widthAtr: round(perAtr(w), 2),
       depthPct: round(w ? Math.abs(near - entry) / w * 100 : 0, 1),
-      firstRetest: !retouched,
+      firstRetest: visits === 0,
       fib: fib ? round((fib.p2 - entry) / (fib.p2 - fib.p1), 3) : null,
       maxPenPct: round(w ? Math.max(0, d * (near - worst)) / w * 100 : 0, 1),
       brokeClose: hours(bars1m, exitT).some(h => h.t > fillT && d * (far - h.c) > 0),
     };
   }
 
-  // SL: nearest confirmed swing on the stop side; hunted = stopped, then the target touched within 24 h.
+  // SL: nearest confirmed swing on the stop side; hunted = stopped, then the target touched within 24 h; pastStopAtr = how
+  // far price went beyond the stop from the stop bar to that touch, in ATR (≤ HUNT_TIGHT_ATR = a tight SL, else a deep run).
   const stopSide = d === 1 ? sw.lows.filter(p => p < entry) : sw.highs.filter(p => p > entry);
   const swing = stopSide.length ? stopSide.reduce((x, p) => d === 1 ? Math.max(x, p) : Math.min(x, p)) : null;
   const hunt = result === 'lost' ? bars1m.find(b => b.t > exitT && b.t <= exitT + HUNT_MS && (d === 1 ? b.h >= item.target : b.l <= item.target)) : null;
+  const between = hunt ? bars1m.filter(b => b.t >= exitT && b.t <= hunt.t) : [];
   const sl = {
     atr: round(perAtr(Math.abs(entry - item.stop)), 2), pct: round(Math.abs(entry - item.stop) / entry * 100, 2),
     beyondSwing: swing == null ? null : d * (swing - item.stop) > 0 ? 'swing' : 'inside',
     maeR: item.mae ?? round(d * (worst - fill) / risk, 2), hunted: !!hunt, huntedAfterH: hunt ? round((hunt.t - exitT) / H, 1) : null,
+    pastStopAtr: hunt ? round(perAtr(Math.max(0, d * (item.stop - (d === 1 ? lowest(between) : highest(between))))), 2) : null,
   };
 
   // Target: at an opposing confirmed swing or one of his liq marks (± LIQ_ATR × ATR); MFE as % of the target distance.
@@ -119,7 +126,8 @@ export function reviewTrade(item, { bars1m = [] } = {}) {
   const verdicts = [], z = zone === 'unknown' ? null : zone;
   if (zone === 'unknown') verdicts.push('冇記錄你嘅標記');
   else if (!zone) verdicts.push('入場位唔喺你畫嘅 OB / FVG 入面');
-  if (sl.hunted) verdicts.push(`SL ${sl.atr ?? '?'} ATR，打咗之後 ${sl.huntedAfterH} 粒鐘去到 Target → 俾人掃 stop，SL 可能太緊`);
+  if (tightHunt(sl)) verdicts.push(`SL ${sl.atr ?? '?'} ATR，打咗之後 ${sl.huntedAfterH} 粒鐘去到 Target → 俾人掃 stop，SL 可能太緊`);
+  else if (sl.hunted) verdicts.push(`打咗 SL 之後 ${sl.huntedAfterH} 粒鐘去到 Target，但中間行過 SL ${sl.pastStopAtr ?? '?'} ATR → 唔係 SL 太緊，係方向 / timing`);
   if (tp.reachedThenReversed) verdicts.push(`去到 Target 嘅 ${Math.round(mfePct)}% 先折返 → Target 可能太遠`);
   if (z?.brokeClose && result === 'lost') verdicts.push('1h 收穿你個 zone → zone 失效，stop 合理');
   if (result === 'lost' && sl.beyondSwing === 'inside' && !z?.brokeClose) verdicts.push('SL 冇放過最近嘅 1h swing → 可以考慮放喺 swing 外面');
@@ -127,11 +135,16 @@ export function reviewTrade(item, { bars1m = [] } = {}) {
   return { zone, sl, tp, verdicts };
 }
 
-// Aggregates over items with a good review (no review / review.error ignored). Rates are fractions of the losers
-// (only a stopped trade can be hunted or reverse); winRate per zone type / tf over items with a zone ('unknown' = no snapshot,
-// left out of zone / tf stats but kept in SL / target stats).
+// Aggregates over items with a good review (no review / review.error ignored), Coming plans and Past setups apart (Past
+// setups are picked in hindsight: their win rates run high). Rates are fractions of the losers (only a stopped trade can be
+// hunted or reverse; huntedRate counts only a tight SL); winRate per zone type / tf over items with a zone ('unknown' = no
+// snapshot, left out of zone / tf stats but kept in SL / target stats).
 export function drawStats(items = []) {
-  const rows = items.filter(i => i?.review && !i.review.error && outcome(i)).map(i => ({ won: outcome(i) === 'won', r: i.review }));
+  const ok = items.filter(i => i?.review && !i.review.error && outcome(i)), coming = ok.filter(i => i.kind !== 'past');
+  return { n: ok.length, coming: kindStats(coming), past: kindStats(ok.filter(i => i.kind === 'past')) };
+}
+function kindStats(items) {
+  const rows = items.map(i => ({ won: outcome(i) === 'won', r: i.review }));
   const avg = xs => { const v = xs.filter(Number.isFinite); return v.length ? round(v.reduce((s, x) => s + x, 0) / v.length, 3) : null; };
   const side = list => ({ n: list.length, slAtr: avg(list.map(x => x.r.sl?.atr)), tpR: avg(list.map(x => x.r.tp?.r)),
     zoneWidthAtr: avg(list.map(x => x.r.zone?.widthAtr)), depthPct: avg(list.map(x => x.r.zone?.depthPct)) });
@@ -143,7 +156,7 @@ export function drawStats(items = []) {
   };
   return {
     n: rows.length, byOutcome: { won: side(rows.filter(x => x.won)), lost: side(lost) },
-    huntedRate: rate(lost.filter(x => x.r.sl?.hunted).length), reversedRate: rate(lost.filter(x => x.r.tp?.reachedThenReversed).length),
+    huntedRate: rate(lost.filter(x => tightHunt(x.r.sl)).length), reversedRate: rate(lost.filter(x => x.r.tp?.reachedThenReversed).length),
     byZone: { OB: { n: 0, winRate: null }, FVG: { n: 0, winRate: null }, ...group(z => z.type.toUpperCase()) }, byTf: group(z => z.tf),
   };
 }

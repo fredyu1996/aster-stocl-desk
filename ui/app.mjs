@@ -553,8 +553,9 @@ function drawBlock() {
   const grp = g => Object.entries(g).map(([k, v]) => `${esc(k)} ${v.n} 單 勝率 ${pc(v.winRate)}`).join(' · ') || '—';
   return `<h3>你嘅畫圖 · zone / SL / Target 覆盤</h3>
     ${table(['股票', '結果', 'Zone 類型 / 時框 / 闊度', 'SL ATR', 'Target R', 'MFE %', '結論'], rows)}
-    ${S.n ? `<p>${esc(side('贏', S.byOutcome.won))}<br>${esc(side('輸', S.byOutcome.lost))}</p>
-    <p>蝕單入面：俾人掃 stop ${pc(S.huntedRate)} · 去到 Target 八成先折返 ${pc(S.reversedRate)}<br>按 zone：${grp(S.byZone)}<br>按時框：${grp(S.byTf)}</p>` : ''}
+    ${[['Coming', S.coming], ['Past', S.past]].filter(([, k]) => k.n).map(([label, k]) => `<p><b>${label} · ${k.n} 單</b>${k.n < 10 ? ' · 樣本太細' : ''}${label === 'Past' ? ' <span class="muted">（Past 係事後揀嘅，勝率會偏高）</span>' : ''}<br>
+    ${esc(side('贏', k.byOutcome.won))}<br>${esc(side('輸', k.byOutcome.lost))}<br>
+    蝕單入面：俾人掃 stop（SL 太緊）${pc(k.huntedRate)} · 去到 Target 八成先折返 ${pc(k.reversedRate)}<br>按 zone：${grp(k.byZone)}<br>按時框：${grp(k.byTf)}</p>`).join('')}
     <p class="muted">分析咗 ${S.n} 單${S.n < 10 ? ' · 樣本太細，未算結論' : ''}。ATR = 入場前 14 支 1h；只係記錄，唔會改 Trader。</p>`;
 }
 function fredBlock() {
