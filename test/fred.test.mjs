@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { cycle, freshState, normalize } from '../core/desk.mjs';
-import { deletePast, FRED_REV, fredSummary, fredStatus, fredSymbols, planOf, savePast, trackFred } from '../core/fred.mjs';
+import { deletePast, FRED_REV, fredCharts, fredSummary, fredStatus, fredSymbols, planOf, savePast, trackFred } from '../core/fred.mjs';
 import { applyMiss, hindsight, pickPast } from '../core/miss.mjs';
 import { MIN } from '../core/pmr.mjs';
 
@@ -272,4 +272,57 @@ test('fredStatus: none / partial / pending / filled and past count', () => {
   assert.equal(fredStatus(s, 'NVDAUSDT').coming, 'filled');
   savePast(s, 'NVDAUSDT', T0 + 5 * MIN);
   assert.deepEqual(fredStatus(s, 'NVDAUSDT'), { coming: 'none', past: 1 });
+});
+
+test('fredStatus with all three drawn: closed after won / lost, pending before the next cycle, invalid, by marks once erased', () => {
+  // drawn, not walked yet (the next cycle adds it)
+  const s = state(marks());
+  assert.equal(fredStatus(s, 'NVDAUSDT').coming, 'pending');
+  // won, marks still on the chart
+  step(s, [[100.5, 101], [100.6, 101], [99.9, 100.4], [100.2, 101], [101, 102.1]]);
+  assert.equal(s.fred.plans[0].status, 'won');
+  assert.equal(fredStatus(s, 'NVDAUSDT').coming, 'closed');
+  // lost
+  const l = step(state(marks()), [[100.5, 101], [100.6, 101], [99.9, 100.4], [98.5, 100]]);
+  assert.equal(l.fred.plans[0].status, 'lost');
+  assert.equal(fredStatus(l, 'NVDAUSDT').coming, 'closed');
+  // SL on the target side: no plan can form
+  assert.equal(fredStatus(state(marks(100, 101, 102)), 'NVDAUSDT').coming, 'invalid');
+  // a filled plan whose marks he erased: the label follows the marks (the plan still runs, east wall)
+  const f = step(state(marks()), [[100.5, 101], [100.6, 101], [99.9, 100.4]]);
+  assert.equal(fredStatus(f, 'NVDAUSDT').coming, 'filled');
+  f.marks.NVDAUSDT = marks().filter(m => m.type !== 'tp');
+  assert.equal(fredStatus(f, 'NVDAUSDT').coming, 'partial');
+  f.marks.NVDAUSDT = [];
+  assert.equal(fredStatus(f, 'NVDAUSDT').coming, 'none');
+  // the same three marks back after a Past save (Ctrl+Z): that plan stays cancelled
+  const c = state(marks());
+  step(c, [[100.5, 101]]);
+  const back = structuredClone(c.marks.NVDAUSDT);
+  savePast(c, 'NVDAUSDT', AT + MIN);
+  c.marks.NVDAUSDT = back;
+  assert.equal(fredStatus(c, 'NVDAUSDT').coming, 'cancelled');
+});
+
+test('marksAt snapshots leave auto marks out (trackFred close and savePast)', () => {
+  const auto = { type: 'fvg', auto: true, t1: T0, p1: 1, p2: 2, id: 'a1', at: AT };
+  const s = step(state([...marks(), auto]), [[100.5, 101], [100.6, 101], [99.9, 100.4], [100.2, 101], [101, 102.1]]);
+  assert.equal(s.fred.plans[0].status, 'won');
+  assert.deepEqual(s.fred.plans[0].marksAt.map(m => m.id).sort(), ['e1', 's1', 't1', 'x']);
+  const p = savePast(state([...marks(), auto]), 'NVDAUSDT', AT + MIN);
+  assert.deepEqual(p.marksAt.map(m => m.id).sort(), ['e1', 's1', 't1', 'x']);
+});
+
+test('fredCharts: closed plans and Past setups by event time (exitAt / savedAt) newest first, then filled, pending, cancelled', () => {
+  const s = freshState();
+  const pl = (id, status, over = {}) => ({ id, symbol: `${id}USDT`, status, ...over });
+  s.fred.plans = [pl('A', 'won', { exitAt: 1000 }), pl('F1', 'filled'), pl('C', 'cancelled', { reason: 'replaced' }), pl('B', 'lost', { exitAt: 3000 }),
+    pl('Q', 'pending'), pl('F2', 'filled')];
+  s.fred.past = [{ id: 'P1', kind: 'past', symbol: 'P1USDT', savedAt: 2000 }, { id: 'P2', kind: 'past', symbol: 'P2USDT', savedAt: 500 }];
+  assert.deepEqual(fredCharts(s, 99).map(p => p.id), ['B', 'P1', 'A', 'P2', 'F2', 'F1', 'Q', 'C']);
+  assert.deepEqual(fredCharts(s).map(p => p.id), ['B', 'P1']); // FRED_CHARTS
+  // a Past setup saved after the newest close comes first
+  s.fred.past.push({ id: 'P3', kind: 'past', symbol: 'P3USDT', savedAt: 4000 });
+  assert.deepEqual(fredCharts(s).map(p => p.id), ['P3', 'B']);
+  assert.deepEqual(fredCharts(freshState()), []);
 });

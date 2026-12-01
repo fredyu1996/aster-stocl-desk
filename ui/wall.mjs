@@ -7,7 +7,7 @@
 // FRED_REJECT and replayed by the postmortem like any other decline.
 // Chart candles come from Aster klines for display only. The scanner and paper fills keep using completed 1m bars.
 import { chartBars } from '../core/aster.mjs';
-import { fredStatus, shownPast } from '../core/fred.mjs';
+import { fredCharts, fredStatus } from '../core/fred.mjs';
 import { FIB, fibLevel, latestMss } from '../core/reviewer.mjs';
 import { C, FONT, fmt, pct, statusColor } from './charts.mjs';
 import * as zh from './zh.mjs';
@@ -504,10 +504,10 @@ export function createChartWall(root, api) {
   const grid = $('.cw-grid'), rail = $('.cw-rail'), hintEl = $('.cw-hint');
 
   const picks = () => api.state().picks ?? [];
-  // Tiles = the picks plus symbols with an open Fred plan or a charted Past setup (core/fred.mjs), so the review wall can open them.
-  // Display only: not a pick.
+  // Tiles = the picks plus symbols with an open Fred plan (east wall 我 cards) or a review-wall chart (core/fred.mjs fredCharts:
+  // closed plans, Past setups, open plans), so both walls can open them. Display only: not a pick.
   const tiles = () => { const P = picks(), have = new Set(P.map(p => p.symbol));
-    return P.concat([...new Set([...(api.state().fred?.plans ?? []).filter(p => p.status === 'pending' || p.status === 'filled'), ...shownPast(api.state())]
+    return P.concat([...new Set([...(api.state().fred?.plans ?? []).filter(p => p.status === 'pending' || p.status === 'filled'), ...fredCharts(api.state())]
       .map(p => p.symbol).filter(s => !have.has(s)))]
       .map(symbol => ({ symbol, why: 'fred' }))); };
   const marksOf = sym => api.state().marks?.[sym] ?? [];

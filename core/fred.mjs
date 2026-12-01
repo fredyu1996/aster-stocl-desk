@@ -11,10 +11,19 @@ export const PAST_MAX = 100;
 export const FRED_TOL_PCT = 0.1;
 // Bumped when the fill rules change: trackFred re-walks plans an edit cancelled under the old rules once (rev 1 = tolerance).
 export const FRED_REV = 1;
-// The Past setups the review wall charts (newest by savedAt): ui/scene.mjs, the Picks wall tiles and their bar loads share this pick.
+// Fred's review-wall charts, at most FRED_CHARTS (controller ruling 2026-11-30): closed plans and Past setups together by
+// event time, newest first (closed: exitAt, Past: savedAt), then open Coming plans (filled, then pending; newest first),
+// then cancelled ones. ui/scene.mjs draws them, the Picks wall gives them tiles, ui/app.mjs loads their 1h bars.
 export const FRED_CHARTS = 2;
-export const shownPast = state => [...(state?.fred?.past ?? [])].sort((a, b) => b.savedAt - a.savedAt).slice(0, FRED_CHARTS);
+export function fredCharts(state, n = FRED_CHARTS) {
+  const plans = state?.fred?.plans ?? [], newest = st => plans.filter(p => p.status === st).reverse();
+  const done = [...plans.filter(p => p.status === 'won' || p.status === 'lost').map(p => [p.exitAt, p]),
+    ...(state?.fred?.past ?? []).map(p => [p.savedAt, p])].sort((a, b) => b[0] - a[0]).map(([, p]) => p);
+  return [...done, ...newest('filled'), ...newest('pending'), ...newest('cancelled')].slice(0, n);
+}
 const fix = n => Math.round(n * 1e6) / 1e6;
+// marksAt: his hand-drawn marks only (auto marks never count in a review and would bloat the committed state).
+const snapshot = marks => structuredClone((marks ?? []).filter(m => !m?.auto));
 // Latest mark of a type by draw time; ties keep array order (the wall draws the last one).
 const latest = (list, type) => list.filter(m => m && m.type === type && Number.isFinite(m.p1)).sort((a, b) => (a.at ?? 0) - (b.at ?? 0)).at(-1);
 
@@ -72,7 +81,7 @@ export function trackFred(state, bars, { now, cfg = state.cfg } = {}) {
     // A plan that closes in this pass keeps a deep copy of his marks of that symbol as they were then (record only).
     const walk = (p, b, until) => {
       walkPlan(p, b, cfg, until);
-      if ((p.status === 'won' || p.status === 'lost') && !p.marksAt) p.marksAt = structuredClone(state.marks?.[p.symbol] ?? []);
+      if ((p.status === 'won' || p.status === 'lost') && !p.marksAt) p.marksAt = snapshot(state.marks?.[p.symbol]);
     };
     const current = Object.fromEntries(Object.entries(state.marks ?? {}).map(([s, m]) => [s, planOf(s, m, cfg, now)]).filter(([, p]) => p));
     // One-time re-walk (FRED_REV) of plans an edit cancelled under older fill rules, up to the cancel; a fill revives them.
@@ -119,7 +128,7 @@ export function savePast(state, symbol, now = Date.now()) {
   const p = planOf(symbol, marks, state.cfg, now);
   if (!p) return null;
   const [en, sl, tp] = ['en', 'sl', 'tp'].map(t => latest(marks, t));
-  const marksAt = structuredClone(marks); // before the three are removed
+  const marksAt = snapshot(marks); // before the three are removed
   const fred = state.fred ??= { plans: [], past: [] };
   for (const q of fred.plans) if (q.id === p.id && q.status !== 'cancelled') Object.assign(q, { status: 'cancelled', reason: 'past', cancelledAt: now });
   state.marks[symbol] = marks.filter(m => !(m?.id != null && [en.id, sl.id, tp.id].includes(m.id)));
@@ -137,10 +146,15 @@ export function deletePast(state, id) {
   return true;
 }
 
-// Chart-review status of a symbol: the Coming plan (open plan, or 'partial' while en / sl / tp are not all drawn) and the Past count.
+// Chart-review status of a symbol from its marks: the Coming plan of the drawn en / sl / tp ('pending' until the next cycle
+// adds it, 'filled', 'closed' once won / lost, 'cancelled', 'invalid' = SL on the target side), 'partial' / 'none' while
+// they are not all drawn (also for an open plan whose marks he erased), and the Past count.
 export function fredStatus(state, symbol) {
-  const open = (state.fred?.plans ?? []).find(p => p.symbol === symbol && (p.status === 'pending' || p.status === 'filled'));
-  const drawn = ['en', 'sl', 'tp'].filter(t => latest(state.marks?.[symbol] ?? [], t)).length;
-  return { coming: open ? open.status : drawn > 0 && drawn < 3 ? 'partial' : 'none',
-    past: (state.fred?.past ?? []).filter(p => p.symbol === symbol).length };
+  const marks = state.marks?.[symbol] ?? [], drawn = ['en', 'sl', 'tp'].filter(t => latest(marks, t)).length;
+  let coming = drawn ? 'partial' : 'none';
+  if (drawn === 3) {
+    const p = planOf(symbol, marks, state.cfg ?? {}), q = p && (state.fred?.plans ?? []).find(x => x.id === p.id);
+    coming = !p ? 'invalid' : !q ? 'pending' : q.status === 'won' || q.status === 'lost' ? 'closed' : q.status;
+  }
+  return { coming, past: (state.fred?.past ?? []).filter(p => p.symbol === symbol).length };
 }

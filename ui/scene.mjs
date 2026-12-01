@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { C, FONT, drawCandles, fmt, hhmm, marksOverlay, money, pct, statusColor, tradeOverlay } from './charts.mjs';
 import { dec, evt, ex, fredSt, hindZh, missV, pat, rec, reviewSt, rsn, st, zone } from './zh.mjs';
-import { FRED_CHARTS, shownPast } from '../core/fred.mjs';
+import { FRED_CHARTS, fredCharts } from '../core/fred.mjs';
 
 export const DESKS = [
   { id: 'screener', key: '1', name: 'Screener 篩選', role: '1H 形態 → 15m POI → 5m 入場', color: 0x38bdf8, x: -6, z: -4 },
@@ -29,15 +29,6 @@ function clip(ctx, s, max) {
   if (ctx.measureText(s).width <= max) return s;
   while (s.length > 1 && ctx.measureText(`${s}…`).width > max) s = s.slice(0, -1);
   return `${s}…`;
-}
-
-// Fred's review-wall charts (覆盤 first), at most FRED_CHARTS: closed plans by exit (newest first), the newest Past setups
-// (shownPast), open Coming plans (filled, then pending; newest first), cancelled ones only when nothing else. ui/app.mjs
-// loads 1h bars for the closed and Past ones by id.
-export function fredCharts(s) {
-  const plans = s.fred?.plans ?? [], newest = st => plans.filter(p => p.status === st).reverse();
-  const closed = plans.filter(p => p.status === 'won' || p.status === 'lost').sort((a, b) => b.exitAt - a.exitAt);
-  return [...closed, ...shownPast(s), ...newest('filled'), ...newest('pending'), ...newest('cancelled')].slice(0, FRED_CHARTS);
 }
 
 export function createWorld(canvas, { onPick }) {
@@ -389,7 +380,7 @@ export function createWorld(canvas, { onPick }) {
       ctx.fillText(rv ? `你畀 ${rv.grade ?? '—'} · ${rv.agree === false ? '唔同意' : '同意'}` : '未覆盤', x + 24, y + chi - 30);
     });
     if (!trades.length) { ctx.fillStyle = '#64748b'; ctx.font = `40px ${FONT}`; ctx.fillText('平咗倉嘅單會喺呢度出現，等你評分同覆盤。', 40, h / 2); }
-    // Fred's paper plans (Fred 2026-11-30): closed plans, the latest Past setups, then open Coming plans (fredCharts).
+    // Fred's paper plans (Fred 2026-11-30): closed plans and Past setups by event time, then open Coming plans (core/fred.mjs fredCharts).
     // Past setups and closed plans use 1h bars around their own time (app.mjs, `pastBars` by id) with his marks at close
     // (`marksAt`) and up to 3 trade-review verdicts; open plans use the live 1h bars.
     const plans = fredCharts(s);
