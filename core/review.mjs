@@ -2,6 +2,7 @@
 // or resolved Past setup, plus a few fixed Cantonese verdicts; drawStats aggregates them for the Digest. Pure, record only.
 // No look-ahead: "what he saw" (zone pick, freshness, ATR, swings, fib, liquidity) uses marks with `at` <= fill time and
 // 1m bars closed <= fill time; MAE / MFE / penetration / brokeClose use bars fill → exit; `hunted` uses exit → exit + 24 h.
+import { fetchBars } from './aster.mjs';
 import { tfMs } from './miss.mjs';
 import { MIN } from './pmr.mjs';
 
@@ -40,6 +41,8 @@ function swings(bars1m, at) {
   return { highs, lows };
 }
 
+// Fill / exit time of a closed plan, or of a Past setup from its hindsight walk (fill unknown → the entry minute T).
+const times = item => ({ fillT: item.fillAt ?? item.miss?.hind?.fillAt ?? item.miss?.T, exitT: item.exitAt ?? item.miss?.hind?.exitAt });
 const outcome = item => item.status === 'won' || item.status === 'lost' ? item.status
   : ({ target: 'won', stop: 'lost' })[item.miss?.hind?.result] ?? null;
 // Fred's hand-drawn marks he could have seen at `at` (auto marks never count, invariant 7), oldest drawn first. A Coming
@@ -52,8 +55,7 @@ const seen = (item, at) => (item.marksAt ?? []).filter(m => m && !m.auto
 const lowest = bars => bars.reduce((x, b) => Math.min(x, b.l), Infinity), highest = bars => bars.reduce((x, b) => Math.max(x, b.h), -Infinity);
 
 export function reviewTrade(item, { bars1m = [] } = {}) {
-  const result = outcome(item), hind = item.miss?.hind;
-  const fillT = item.fillAt ?? hind?.fillAt ?? item.miss?.T, exitT = item.exitAt ?? hind?.exitAt;
+  const result = outcome(item), { fillT, exitT } = times(item);
   if (!result || fillT == null || exitT == null) throw new Error('not a closed trade');
   const d = item.direction, entry = item.entry, fill = item.fill ?? entry;
   const risk = item.riskUnit ?? Math.abs(entry - item.stop), tpDist = Math.abs(item.target - entry);
@@ -144,4 +146,38 @@ export function drawStats(items = []) {
     huntedRate: rate(lost.filter(x => x.r.sl?.hunted).length), reversedRate: rate(lost.filter(x => x.r.tp?.reachedThenReversed).length),
     byZone: { OB: { n: 0, winRate: null }, FVG: { n: 0, winRate: null }, ...group(z => z.type.toUpperCase()) }, byTf: group(z => z.tf),
   };
+}
+
+const RETRY = 30 * MIN, FETCH_CHUNK = 7 * 24 * H; // one fetchBars call reads at most 8 × 1500 min: 7 d fits
+// The item to review this cycle, from closed plans (won / lost) and resolved Past setups (事後 target / stop), oldest exit
+// first: one with no review once exit + 24 h has passed (the stop-hunt window is final), else a failed one (review.error)
+// 30 min after its last run. A good review is final: never re-run.
+export function pickReview(state, now) {
+  const items = [...(state.fred?.plans ?? []), ...(state.fred?.past ?? [])]
+    .filter(i => outcome(i) && times(i).exitT != null).sort((a, b) => times(a).exitT - times(b).exitT);
+  return items.find(i => !i.review && now >= times(i).exitT + HUNT_MS) ?? items.find(i => i.review?.error && now - i.review.at >= RETRY) ?? null;
+}
+
+// Fetches its own 1m bars of cfg.pmrSource for [fill − 4 d, min(exit + 24 h, now)] (the 4 d before the fill feed ATR,
+// swings and firstRetest) in 7-day chunks, one after another (Aster answers 429 to bursts), then reviews. Never rejects.
+export async function analyzeTrade(state, item, { now, get } = {}) {
+  try {
+    const { fillT, exitT } = times(item);
+    if (fillT == null || exitT == null) throw new Error('not a closed trade');
+    const source = state.cfg?.pmrSource === 'mark' ? 'mark' : 'trade', to = Math.min(exitT + HUNT_MS, now), raw = [];
+    for (let s = fillT - 4 * 24 * H; s < to; s += FETCH_CHUNK)
+      raw.push(...await fetchBars(item.symbol, { since: s - 1, minutes: FETCH_CHUNK / MIN, now: Math.min(s + FETCH_CHUNK, to), source, get }));
+    const seen = new Set(), bars1m = raw.sort((a, b) => a.t - b.t).filter(b => !seen.has(b.t) && seen.add(b.t));
+    // an empty (pre-listing / outage) window would give a believable wrong review: an error, retried in 30 min
+    if (!bars1m.length) throw new Error('no bars');
+    return { at: now, ...reviewTrade(item, { bars1m, cfg: state.cfg }) };
+  } catch (e) { return { at: now, error: String(e?.message ?? e) }; }
+}
+
+// A failed run (e.g. a browser 429 after the cloud succeeded) never replaces a good review; it only stamps refreshFailedAt.
+export function applyReview(state, id, review) {
+  const it = state.fred?.plans?.find(x => x.id === id) ?? state.fred?.past?.find(x => x.id === id);
+  if (it && review?.error && it.review && !it.review.error) it.review.refreshFailedAt = review.at;
+  else if (it) it.review = review;
+  return !!it;
 }

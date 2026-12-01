@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { DEFAULT_CFG } from '../core/desk.mjs';
 import { MIN } from '../core/pmr.mjs';
-import { atr1h, drawStats, reviewTrade } from '../core/review.mjs';
+import { analyzeTrade, applyReview, atr1h, drawStats, pickReview, reviewTrade } from '../core/review.mjs';
 
 const H = 60 * MIN, cfg = DEFAULT_CFG;
 const T0 = Date.parse('2026-11-23T15:00:00Z'); // the fill minute opens here
@@ -189,4 +189,87 @@ test('drawStats: aggregates reviewed items by outcome, zone type and tf', () => 
     byTf: { '1h': { n: 1, winRate: 1 }, '15m': { n: 1, winRate: 0 } },
   });
   assert.equal(drawStats([]).n, 0);
+});
+
+// ---- Task 3: one review per cycle, own fetch, errors stored ----
+const DAY = 24 * H;
+const closed = (id, exitAt, over = {}) => plan({ id, exitAt, fillAt: exitAt - 2 * H, marksAt: [], ...over });
+const pastOf = (id, exitAt, result = 'stop', over = {}) => ({ id, kind: 'past', symbol: 'NVDAUSDT', direction: 1, entry: 100, stop: 99, target: 102,
+  t1: exitAt - 3 * H, tf: '1h', marksAt: [], miss: { at: 1, T: exitAt - 2 * H, hind: { result, fillAt: exitAt - 2 * H, exitAt } }, ...over });
+
+test('pickReview: oldest closed item by exit, only 24 h after the exit; open / pending / unresolved never', () => {
+  const st = { fred: { plans: [closed('p2', T0 + H), closed('open', T0 - 5 * H, { status: 'filled' }), closed('pend', T0 - 5 * H, { status: 'pending', exitAt: null })],
+    past: [pastOf('x1', T0), pastOf('xo', T0 - 9 * H, 'open')] } };
+  assert.equal(pickReview(st, T0 + DAY - 1), null, 'waits 24 h so the stop-hunt window is final');
+  assert.equal(pickReview(st, T0 + DAY).id, 'x1');
+  assert.equal(pickReview(st, T0 + H + DAY).id, 'x1', 'oldest exit first, plans and Past setups together');
+  st.fred.past[0].review = { at: T0 + DAY, zone: null };
+  assert.equal(pickReview(st, T0 + H + DAY).id, 'p2');
+  st.fred.plans[0].review = { at: T0 + H + DAY, zone: null };
+  assert.equal(pickReview(st, T0 + 9 * DAY), null, 'a good review is final');
+  assert.equal(pickReview({}, T0), null);
+});
+
+test('pickReview: a failed review is retried after 30 min, after new items; a failed retry waits again', () => {
+  const now = T0 + 2 * DAY, st = { fred: { plans: [closed('bad', T0, { review: { at: now, error: 'HTTP 429' } }), closed('new', T0 + H)], past: [] } };
+  assert.equal(pickReview(st, now).id, 'new');
+  st.fred.plans[1].review = { at: now, zone: null };
+  assert.equal(pickReview(st, now + 30 * MIN - 1), null);
+  assert.equal(pickReview(st, now + 30 * MIN).id, 'bad');
+  applyReview(st, 'bad', { at: now + 30 * MIN, error: 'HTTP 429' });
+  assert.equal(pickReview(st, now + 59 * MIN), null, 'backs off 30 min from the failed re-run');
+  assert.equal(pickReview(st, now + 60 * MIN).id, 'bad');
+});
+
+test('applyReview: plans or past by id; an error never replaces a good review', () => {
+  const st = { fred: { plans: [closed('p', T0)], past: [pastOf('x', T0)] } };
+  assert.equal(applyReview(st, 'x', { at: 1, zone: null }), true);
+  assert.deepEqual(st.fred.past[0].review, { at: 1, zone: null });
+  assert.equal(applyReview(st, 'p', { at: 2, error: 'no bars' }), true);
+  assert.deepEqual(st.fred.plans[0].review, { at: 2, error: 'no bars' });
+  applyReview(st, 'x', { at: 3, error: 'HTTP 429' }); // browser 429 after the cloud succeeded
+  assert.deepEqual(st.fred.past[0].review, { at: 1, zone: null, refreshFailedAt: 3 });
+  applyReview(st, 'p', { at: 4, zone: null });
+  assert.deepEqual(st.fred.plans[0].review, { at: 4, zone: null });
+  assert.equal(applyReview(st, 'gone', { at: 5 }), false);
+  assert.equal(applyReview({}, 'p', { at: 5 }), false);
+});
+
+// Binance-style 1m kline rows from startTime (1500 per page), recording each request.
+const klines = reqs => async (path, { startTime }) => {
+  reqs.push({ path, startTime });
+  return Array.from({ length: 1500 }, (_, i) => { const o = startTime + i * MIN; return [o, 100.5, 101, 100.5, 100.8, 10, o + MIN - 1, 1000, 5, 5, 500, 0]; });
+};
+const stOf = (cfgOver = {}) => ({ cfg: { ...DEFAULT_CFG, ...cfgOver }, fred: { plans: [], past: [] } });
+
+test('analyzeTrade: fetches [fill − 4 d, min(exit + 24 h, now)] of the PMR source, in sequential chunks', async () => {
+  const reqs = [], item = closed('p', T0 + 10 * DAY, { fillAt: T0 }); // a 10-day hold: more than one fetchBars window
+  const r = await analyzeTrade(stOf({ pmrSource: 'mark' }), item, { now: T0 + 30 * DAY, get: klines(reqs) });
+  assert.ok(!r.error, r.error);
+  assert.equal(r.at, T0 + 30 * DAY);
+  assert.ok(r.sl && r.tp && Array.isArray(r.verdicts));
+  assert.ok(reqs.every(q => q.path.includes('markPrice')), 'cfg.pmrSource');
+  const starts = reqs.map(q => q.startTime);
+  assert.equal(Math.min(...starts), T0 - 4 * DAY - MIN, 'starts 4 d before the fill');
+  assert.ok(Math.max(...starts) < T0 + 11 * DAY && Math.max(...starts) > T0 + 9 * DAY, 'reaches exit + 24 h');
+  assert.deepEqual(starts, [...starts].sort((a, b) => a - b), 'one request after another, in time order');
+  // capped at now
+  const reqs2 = [];
+  await analyzeTrade(stOf(), closed('p', T0, { fillAt: T0 - H }), { now: T0 + 2 * H, get: klines(reqs2) });
+  assert.ok(reqs2.every(q => q.startTime < T0 + 2 * H));
+});
+
+test('analyzeTrade: a Past setup uses hind.fillAt / exitAt', async () => {
+  const reqs = [], r = await analyzeTrade(stOf(), pastOf('x', T0 + 2 * H), { now: T0 + 5 * DAY, get: klines(reqs) });
+  assert.ok(!r.error, r.error);
+  assert.equal(Math.min(...reqs.map(q => q.startTime)), T0 - 4 * DAY - MIN);
+});
+
+test('analyzeTrade never rejects: empty → no bars, 429 → error, a reviewTrade throw → error', async () => {
+  const item = closed('p', T0 + 2 * H, { fillAt: T0 }), now = T0 + 5 * DAY;
+  assert.deepEqual(await analyzeTrade(stOf(), item, { now, get: async () => [] }), { at: now, error: 'no bars' });
+  const get429 = async () => { throw Object.assign(new Error('HTTP 429'), { status: 429 }); };
+  assert.deepEqual(await analyzeTrade(stOf(), item, { now, get: get429 }), { at: now, error: 'HTTP 429' });
+  assert.deepEqual(await analyzeTrade(stOf(), { ...item, status: 'filled' }, { now, get: klines([]) }), { at: now, error: 'not a closed trade' });
+  assert.deepEqual(await analyzeTrade(stOf(), { ...item, fillAt: null }, { now, get: klines([]) }), { at: now, error: 'not a closed trade' });
 });
