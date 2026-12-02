@@ -427,7 +427,7 @@ function screener() {
   const P = { ...PMR_DEFAULT, ...state.cfg.pmr };
   return `<h2>Screener 篩選 · ${esc(PMR_PRESETS[state.cfg.pmrPreset]?.label ?? '自訂 PMR')}</h2>
     <p class="muted">已完成嘅 1H 形態突破 → 突破帶出嘅新鮮 15m OB / FVG（displacement ≥ ${P.dispAtr} ATR，距離 ≤ ${P.poiDistAtr} ATR）→ ${P.retestMin} 分鐘內第一次回測 → ${P.mssMin} 分鐘內 5m MSS + displacement → FVG 中位入場（${P.entryWindowMin} 分鐘入場窗）→ target ${P.targetR ? `固定 ${P.targetR}R` : '1H measured move'}。撳一行睇佢 1H / 15m / 5m chart。</p>
-    <p>頭 ${state.cfg.picks} 隻（兩個 trader 持倉中、你 pin 咗、SMC zone 入面、PMR 行得最遠、成交額）會擺上北牆做心水。${state.cfg.picksOnly ? 'PMR Trader 只做心水嘅 proposal。' : ''}SMC Trader 掃${state.cfg.smcScope === 'picks' ? '心水' : '所有 watch 緊嘅股（減你剔走嘅）'}。 <button data-open="wall">打開心水牆（B）</button></p>
+    <p>頭 ${state.cfg.picks} 隻（兩個 trader 持倉中、你 pin 咗、SMC zone 入面、PMR 行得最遠、成交額）會擺上北牆做心水。兩個 trader 嘅 setup 唔喺心水都會做（心水只係牆上排頭位）。SMC Trader 掃${state.cfg.smcScope === 'picks' ? '心水' : '所有 watch 緊嘅股（減你剔走嘅）'}。 <button data-open="wall">打開心水牆（B）</button></p>
     ${table(['股票', '心水', '現價', '狀態', '原因', '1H 形態'], rows)}`;
 }
 
@@ -512,7 +512,7 @@ function reviewer() {
     <td>${esc(zh.why(d))}</td><td>${Number.isFinite(d.netRR) ? d.netRR.toFixed(2) : ''}</td><td>${d.plan.grade}</td>
     <td title="${esc(tmLine(d.plan.tm))}">${d.plan.tm ? `${TM_ZH[d.plan.tm.tag]} ${d.plan.tm.share == null ? '' : Math.round(d.plan.tm.share * 100) + '%'}` : '—'}</td><td title="${esc(newsLine(d.plan.news))}">${d.plan.news ? NEWS_ZH[d.plan.news.tag] : '—'}</td></tr>`);
   return `<h2>Reviewer 審核</h2>
-    <p class="muted">Reviewer 只做評估，唔會攔單：每個 proposal 都計扣埋 taker 手續費（每邊 ${state.cfg.fee * 100}%）、離場滑價（${state.cfg.slip * 100}%）同持倉期內嘅 funding 之後嘅 net R:R（參考下限 ${state.cfg.minNetRR}）、評 A–F、記低生效規則（自動學到嘅同你批准嘅）會點判，但規則、R:R 同心水都唔會令單被拒絕，單會標「收集模式」同記低略過咗乜。照舊攔嘅硬限制：點差 ≤ ${state.cfg.maxSpreadPct}%、交易所 size 限制、持倉上限、同一隻股已有倉、你手畫嘅 chart 標記（同你最新 MSS 對頭，或者 entry 喺你反方向 FVG / OB 入面）。你有三次覆盤講同一樣嘢，會建議新規則，要你批准。</p>
+    <p class="muted">Reviewer 只做評估，唔會攔單：每個 proposal 都計扣埋 taker 手續費（每邊 ${state.cfg.fee * 100}%）、離場滑價（${state.cfg.slip * 100}%）同持倉期內嘅 funding 之後嘅 net R:R（參考下限 ${state.cfg.minNetRR}）、評 A–F、記低生效規則（自動學到嘅同你批准嘅）會點判，但規則、R:R 同心水都唔會令單被拒絕，單會標「收集模式」同記低略過咗乜。照舊攔嘅硬限制：扣完成本淨回報 ≤ 0、槓桿上限、點差 ≤ ${state.cfg.maxSpreadPct}%、交易所 size 限制、持倉上限、同一隻股已有倉、你手畫嘅 chart 標記（同你最新 MSS 對頭，或者 entry 喺你反方向 FVG / OB 入面）。你有三次覆盤講同一樣嘢，會建議新規則，要你批准。</p>
     <h3>生效規則</h3><ul class="rules">${active || '<li class="muted">冇。淨係基本檢查。</li>'}</ul>
     ${learnHTML()}
     <h3>規則建議（嚟自你嘅覆盤）</h3><ul class="rules">${props || '<li class="muted">冇建議：證據未夠。</li>'}</ul>
@@ -746,7 +746,7 @@ function settings() {
     <p class="muted">而家：displacement ≥ ${P.dispAtr} ATR · POI 距離 ≤ ${P.poiDistAtr} ATR · 回測 ≤ ${P.retestMin} 分鐘 · 5m MSS ≤ ${P.mssMin} 分鐘 · 入場窗 ${P.entryWindowMin} 分鐘 · target ${P.targetR ? `固定 ${P.targetR}R` : '1H measured move'} · ${c.timeExitMin ? `${c.timeExitMin} 分鐘時間離場` : '冇時間離場（揸到 stop 或 target）'} · net R:R ≥ ${c.minNetRR}${edited ? '（R:R 手動改過）' : ''}。
     轉版本會一齊改 Scanner 參數同 net R:R 下限；已經掛咗嘅單同持倉照舊。「放寬 + 1.5R · 冇時間離場」喺 mark price 回測（12 隻 × 499 日）得 20 單、+12.3R，前後兩半 +2.8R（4 單）/ +9.5R（16 單），持倉中位 13 粒鐘，冇計 funding：樣本細，係 paper 試驗。</p>
     <h3>Reviewer</h3>
-    <p class="muted">Reviewer 只做評估，唔會攔單（規則 / R:R / picks）。硬限制照舊：交易關、同一隻股已有倉、持倉上限、交易所最少落單量、點差、你嘅標記 veto、你撳 ✕ 拒絕。</p>
+    <p class="muted">Reviewer 只做評估，唔會攔單（規則 / R:R / picks）。硬限制照舊：交易關、同一隻股已有倉、持倉上限、交易所最少落單量、點差、你嘅標記 veto、你撳 ✕ 拒絕、扣完成本淨回報 ≤ 0、槓桿上限。</p>
     <h3>戶口同風險</h3>
     <div class="grid">${num('universe', 'Watch 幾多隻（成交額排名）', 1)}${num('minVolume', '最少 24h 成交額（USDT）', 1000)}
     ${num('riskPct', '每單風險（淨值 %）')}${num('maxNotional', '每單最大名義（USDT）')}${num('levCap', '總槓桿上限（×）')}
@@ -754,7 +754,6 @@ function settings() {
     ${num('fee', '每邊 taker 手續費（0.0004 = 0.04%）')}${num('slip', '離場滑價（0.0005 = 0.05%）')}${num('timeExitMin', '時間離場（分鐘，留空 = 冇）', 1, '冇')}${num('fredTolPct', '你嘅 plan：差幾多 % 都當市價入（0.1 = 0.1%）')}
     <label>一定要 watch（逗號分隔）<input data-cfg="always" value="${esc(c.always.join(','))}"></label>
     <label>排除（逗號分隔）<input data-cfg="exclude" value="${esc(c.exclude.join(','))}"></label></div>
-    <p><label class="switch"><input type="checkbox" data-cfg="picksOnly" ${c.picksOnly ? 'checked' : ''}> PMR Trader 只做心水牆上面嘅 proposal</label></p>
     <h3>K 線來源</h3>
     <div class="grid">${[['pmrSource', 'PMR Trader 用'], ['smcSource', 'SMC Trader 用']].map(([k, l]) => `<label>${l}<select data-cfg="${k}">${[['mark', 'Mark price K 線'], ['trade', '成交 K 線']].map(([v, t]) => `<option value="${v}" ${(c[k] ?? 'trade') === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>`).join('')}</div>
     <p class="muted">Aster 股票 perp 成交好薄：成交 1m K 線喺美股交易時段都有 36–97% 係平嘅（冇成交），形態好難成立。Mark price K 線每分鐘都郁，但冇成交量，薄 book 實際成交可能差過 mark。PMR 預設用 mark；SMC 預設用成交，因為佢喺 499 日 mark 數據回測入面 0 單。心水牆 chart 跟 PMR 嘅來源。Taker 資金流同成交量情報永遠用成交 K 線。轉來源唔會郁已經有嘅倉同掛單，但之後會用新 K 線管理。</p>
