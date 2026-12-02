@@ -6,6 +6,7 @@ import { autoLearn, learnSummary, learningRows } from './learn.mjs';
 import { newsTag } from './news.mjs';
 import { timeMachine } from './timemachine.mjs';
 import { FRED_TOL_PCT, trackFred } from './fred.mjs';
+import { recordSetups } from './setups.mjs';
 import { grade, learn, markCheck, preTrade, ruleKey, sizeFor, timeExitMs } from './reviewer.mjs';
 
 export const START = 1000;
@@ -54,7 +55,7 @@ export function freshState() {
   return { v: 1, cfg: { ...DEFAULT_CFG, collect: { ...DEFAULT_CFG.collect } }, acct: { start: START, balance: START, equity: START, peak: START, maxDD: 0 },
     seen: {}, orders: [], positions: [], trades: [], decisions: [], events: [], intel: [], reviews: {},
     rules: { active: [], decided: {}, proposals: [], log: [] }, learn: null, scan: [], board: [], cloud: null, lastCycle: null,
-    picks: [], pins: [], skips: [], marks: {}, market: null, fred: { plans: [], past: [] } };
+    picks: [], pins: [], skips: [], marks: {}, market: null, fred: { plans: [], past: [] }, setups: [] };
 }
 
 export function normalize(state) {
@@ -74,6 +75,7 @@ export function normalize(state) {
   if (!s.marks || typeof s.marks !== 'object' || Array.isArray(s.marks)) s.marks = {};
   if (!s.fred || typeof s.fred !== 'object' || !Array.isArray(s.fred.plans)) s.fred = { plans: [], past: [] };
   if (!Array.isArray(s.fred.past)) s.fred.past = [];
+  if (!Array.isArray(s.setups)) s.setups = [];
   if (s.smc && typeof s.smc === 'object') for (const k of ['trades', 'decisions']) if (!Array.isArray(s.smc[k])) s.smc[k] = [];
   return s;
 }
@@ -230,6 +232,8 @@ export function cycle(input, market, { now = market.t, by = 'cloud', makeScanner
   postmortem(state, { bars, scanners, cfg, now });
   // Fred's own Entry / SL / Target plans (core/fred.mjs, invariant 14): record only, after the traders, never throws.
   trackFred(state, bars, { now, cfg });
+  // Setup log (core/setups.mjs): PMR POIs, linked proposals, Fred's plans / Past setups. Record only.
+  recordSetups(state, { scanners, now });
 
   const equity = equityOf(state);
   Object.assign(state.acct, { equity, peak: Math.max(state.acct.peak, equity) });
