@@ -631,7 +631,7 @@ export function createChartWall(root, api) {
       const sb = el.querySelector('[data-skip]'); sb.classList.toggle('on', skip); sb.setAttribute('aria-pressed', skip);
     }
     const st2 = api.state();
-    $('[data-sub]').textContent = `Screener 心水 ${picks().length} 隻 · ${st2.cfg.collect?.pmr ? '收集數據模式：Reviewer 拒絕嘅單都照做' : st2.cfg.picksOnly ? 'Trader 只會喺呢度揀單' : 'Picks-only 已關：Trader 會做所有 watch 嘅股'} · 你手畫嘅 MSS 同 FVG/OB 會令 Trader 拒絕對頭嘅單（自動標記唔計）`;
+    $('[data-sub]').textContent = `Screener 心水 ${picks().length} 隻 · Reviewer 只做評估，心水以外嘅單都會照做 · 你手畫嘅 MSS 同 FVG/OB 會令 Trader 拒絕對頭嘅單（自動標記唔計）`;
   }
   function renderRail() {
     if (document.activeElement?.closest('.cw-rail input')) return;
@@ -641,7 +641,7 @@ export function createChartWall(root, api) {
     const sym = s => `<b>${esc(short(s))}</b>`;
     rail.innerHTML = `
       <h3>Trader 揀單範圍</h3>
-      <p class="muted">PMR 喺下面呢 ${ps.length} 隻出 proposal，Reviewer 核完先會落 paper 單。其他股就算出 proposal 都會記做「唔喺 picks」。</p>
+      <p class="muted">下面呢 ${ps.length} 隻係心水（牆上排頭位）。其他股出 proposal 都會做，單會標「收集模式」同記低「唔喺 picks」。</p>
       <ol>${ps.map(p => `<li data-go="${esc(p.symbol)}">${sym(p.symbol)}<span style="color:${statusColor(p.status)}">${esc(zh.st(p.status))}</span><span class="why">${esc(WHY[p.why] ?? p.why)}</span></li>`).join('') || '<li class="muted">未有</li>'}</ol>
       <h3>加入心水</h3>
       <form data-addpin><input name="sym" placeholder="例如 MU 或 MUUSDT" autocomplete="off" aria-label="要 pin 嘅股票"><button type="submit">★ Pin</button></form>

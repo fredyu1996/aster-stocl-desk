@@ -5,6 +5,7 @@
 // (open, adverse extreme, favourable extreme, close), filling at the exact level crossed. Entries fill at the 5m close + slippage.
 import { MIN } from './pmr.mjs';
 import { markCheck } from './reviewer.mjs';
+import { recordSmc } from './setups.mjs';
 import { SMC_ADJ, SMC_CFG, SMC_SOURCE } from './smc-config.mjs';
 
 export const M5 = 300e3, M15 = 900e3, H = 3600e3;
@@ -55,7 +56,17 @@ export async function makeCore(src, exInfo) {
       for (const [s, f] of Object.entries(F)) { S.kl.set(s, {t: T, bars: f.k}); S.h1.set(s, {t: T, bars: f.h}); S.tk.set(s, f.tk); }
       for (const [s, f] of Object.entries(fund || {})) S.fund.set(s, f);
       smTick();
-      const out = {closed: SM.log.splice(0), scan: SM.lastScan};
+      // Setup log (core/setups.mjs): SM.lastScan keeps only kind / rr per candidate, but the core's own reads (S.smC, set by
+      // smTick) carry each in-zone candidate's zone, stop and target; positions opened at T are the entries.
+      // A read that throws (a core shape change) leaves both lists empty: the setup log never aborts a step.
+      let zones = [], opened = [];
+      try {
+        for (const [s, r] of S.smC) if (r && r.stage === 'inzone' && r.zone) { const tk = S.tk.get(s);
+          zones.push({s, side: r.dir, tf: r.tf || '15m', kind: r.zone.kind, lo: r.zone.lo, hi: r.zone.hi, entry: tk ? tk.last : null, stop: r.stop, target: r.target}); }
+        for (const [s, p] of Object.entries(SM.pos)) if (p.t === T)
+          opened.push({s, side: p.side, tf: p.tf, kind: p.zoneKind, lo: p.zone && p.zone.lo, hi: p.zone && p.zone.hi, entry: p.entry, stop: p.stop0, target: p.target, t: p.t});
+      } catch (e) { zones = []; opened = []; }
+      const out = {closed: SM.log.splice(0), scan: SM.lastScan, zones, opened};
       CLOCK_OVR = 0; return out; };
     H.positions = () => Object.keys(SM.pos);
     H.account = () => JSON.parse(JSON.stringify({on: SM.on, start: SM.start, cash: SM.cash, pos: SM.pos, cool: SM.cool, day: SM.day, paused: SM.paused, eqs: SM.eqs.slice(-600), created: SM.created}));
@@ -171,10 +182,13 @@ export function smcCycle(state, market, core, { now = market.t } = {}) {
     c.marks = mk.summary;
     return mk.veto;
   };
+  let setupsError = null;
   for (let T = Math.max(from, end - 288 * M5); T <= end; T += M5) {
     smc.stepT = T;
     const r = runStep(h, D, T, { coins, fund, tick: T >= tickFrom });
     for (const x of r.closed) smc.trades.unshift({ ...smcTrade(x), market: null });
+    // Setup log (record only): a recording bug must not stop the remaining steps or lastStep advancing.
+    try { recordSmc(state, r, T); } catch (e) { setupsError = String(e?.message ?? e).slice(0, 300); }
     if (r.scan) {
       smc.scan = { t: T, cands: r.scan.cands };
       for (const c of r.scan.cands.filter(c => c.took || c.skip === 'TRADING_OFF' || /^MARK/.test(c.skip ?? '')))
@@ -186,6 +200,7 @@ export function smcCycle(state, market, core, { now = market.t } = {}) {
   smc.acct = h.account();
   smc.equity = h.equity();
   smc.lastStep = end;
+  if (setupsError) smc.setupsError = setupsError; else delete smc.setupsError;
   smc.trades = smc.trades.slice(0, 300);
   smc.decisions = smc.decisions.slice(0, 100);
   return state;

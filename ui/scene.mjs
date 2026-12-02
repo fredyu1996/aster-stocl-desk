@@ -2,13 +2,13 @@
 // review wall (south) and the Reviewer's rules + agent comms wall (west).
 import * as THREE from 'three';
 import { C, FONT, drawCandles, fmt, hhmm, marksOverlay, money, pct, statusColor, tradeOverlay } from './charts.mjs';
-import { dec, evt, ex, fredSt, hindZh, missV, pat, rec, reviewSt, rsn, st, zone } from './zh.mjs';
+import { dec, evt, ex, fredSt, hindZh, missV, pat, rec, REVIEW_PARTIAL, reviewSt, rsn, st, zone } from './zh.mjs';
 import { FRED_CHARTS, fredCharts, isClosed, liveFredPlans } from '../core/fred.mjs';
 
 export const DESKS = [
   { id: 'screener', key: '1', name: 'Screener 篩選', role: '1H 形態 → 15m POI → 5m 入場', color: 0x38bdf8, x: -6, z: -4 },
   { id: 'trader', key: '2', name: 'PMR Trader', role: 'Paper 成交 · stop · target', color: 0x818cf8, x: 6, z: -4 },
-  { id: 'reviewer', key: '3', name: 'Reviewer 審核', role: 'Net R:R 把關 · 評分 · 規則', color: 0xc084fc, x: -6, z: 3 },
+  { id: 'reviewer', key: '3', name: 'Reviewer 審核', role: '評估 · 每晚重點', color: 0xc084fc, x: -6, z: 3 },
   { id: 'intel', key: '4', name: '市場情報', role: 'Taker 資金流 · 成交量 · 市況', color: 0x34d399, x: 6, z: 3 },
   { id: 'smc', key: '6', name: 'SMC Trader', role: 'Crypto desk 嘅 SMC 做股票 perp', color: 0xf472b6, x: 11, z: -7.6 },
 ];
@@ -359,13 +359,14 @@ export function createWorld(canvas, { onPick }) {
   }
 
   // South wall: the PMR trades to review on the left (REV_COLS × 2 cards); Fred's own paper plans (core/fred.mjs) on the
-  // right as 1h charts with E / SL / TP (Fred, 2026-11-30: 覆盤牆分一個位做我嘅 paper trade 嘅 chart). Click a chart → Picks wall.
+  // right as 1h charts with E / SL / TP (Fred, 2026-11-30: 覆盤牆分一個位做我嘅 paper trade 嘅 chart). Any click opens the
+  // history viewer (ui/history.mjs) on that card / chart (Fred, 2026-12-02: 唔會彈番去心水牆).
   const REV_COLS = 3, REV_W = 1800;
   function drawReviews(view) {
     const { ctx, w, h } = REVIEW, s = view.state;
     ctx.fillStyle = '#070b16'; ctx.fillRect(0, 0, w, h);
     const reviewed = s.trades.filter(t => s.reviews[t.id]).length;
-    header(ctx, w, `覆盤牆 · 撳一單去覆盤 · 你覆咗 ${reviewed}/${s.trades.length}`, '#c084fc', 50);
+    header(ctx, w, `覆盤牆 · 撳任何位睇過往 setup 同 chart · 你覆咗 ${reviewed}/${s.trades.length}`, '#c084fc', 50);
     const trades = s.trades.slice(0, REV_COLS * 2), cw = REV_W / REV_COLS, chh = (h - 110) / 2;
     trades.forEach((t, i) => {
       const x = (i % REV_COLS) * cw + 14, y = 110 + Math.floor(i / REV_COLS) * chh + 8, cwi = cw - 28, chi = chh - 16;
@@ -387,7 +388,7 @@ export function createWorld(canvas, { onPick }) {
     const plans = fredCharts(s);
     const fx = REV_W + 20, fw = (w - fx - 14) / FRED_CHARTS;
     ctx.fillStyle = '#1e293b'; ctx.fillRect(REV_W + 2, 110, 4, h - 120);
-    ctx.fillStyle = '#c084fc'; ctx.font = `600 30px ${FONT}`; ctx.fillText('我嘅 paper trade · 1h · 撳 chart 去心水牆', fx, 100);
+    ctx.fillStyle = '#c084fc'; ctx.font = `600 30px ${FONT}`; ctx.fillText('我嘅 paper trade · 1h · 撳 chart 睇大圖', fx, 100);
     plans.forEach((p, i) => {
       const x = fx + i * fw, tx = x + 8, tw = fw - 32, past = p.kind === 'past', name = `${p.symbol.replace('USDT', '')} ${p.direction === 1 ? 'Long' : 'Short'}`;
       const m = p.miss, ok = m && !m.error, hind = ok ? m.hind : null;
@@ -411,7 +412,7 @@ export function createWorld(canvas, { onPick }) {
       }
       const rows = [];
       if (past) rows.push(...(!m ? ['分析緊…'] : !ok ? ['分析失敗，30 分鐘後再試'] : [`PMR：${missV(m.pmr.verdict)}`, `SMC：${missV(m.smc.verdict)}`]));
-      if (closed) rows.push(...(reviewSt(p.review, exitAt) ? [reviewSt(p.review, exitAt)] : (p.review.verdicts ?? []).slice(0, 3)));
+      if (closed) rows.push(...(reviewSt(p.review) ? [reviewSt(p.review)] : [...(p.review.partial ? [REVIEW_PARTIAL] : []), ...(p.review.verdicts ?? [])].slice(0, 3)));
       const warn = past && ok && m.approx ? 'Entry 價唔喺嗰支 bar 入面，重新放喺啱嗰支 bar 再存' : null;
       if (warn) rows.push(warn);
       const ch = h - 128 - (rows.length ? rows.length * 36 + 24 : 0);
@@ -423,17 +424,20 @@ export function createWorld(canvas, { onPick }) {
     if (!plans.length) { ctx.fillStyle = '#64748b'; ctx.font = `34px ${FONT}`; ctx.fillText('喺心水牆畫齊 Entry / SL / Target（N / S / T）就會喺度出現。', fx, h / 2); }
     REVIEW.t.needsUpdate = true;
     REVIEW.ids = trades.map(t => t.id);
-    REVIEW.fred = plans.map(p => p.symbol);
+    REVIEW.fred = plans.map(p => p.id);
   }
 
   function drawRules(view) {
     const { ctx, w, h } = RULES, s = view.state;
     ctx.fillStyle = '#070b16'; ctx.fillRect(0, 0, w, h);
     header(ctx, w, 'Reviewer 規則 · Agent 通訊', '#34d399', 50);
-    ctx.font = `600 36px ${FONT}`; ctx.fillStyle = '#e2e8f0'; ctx.fillText('生效規則（你批准咗）', 40, 160);
+    // Hard limits still stop a trade; net R:R and the rules are evaluation only (invariant 13).
+    ctx.font = `600 36px ${FONT}`; ctx.fillStyle = '#e2e8f0'; ctx.fillText('硬限制（照舊會擋單）', 40, 160);
     let y = 215; ctx.font = `34px ${FONT}`;
-    const base = [`扣埋手續費、滑價、funding 後 Net R:R ≥ ${s.cfg.minNetRR}`, `每單風險 ${s.cfg.riskPct}% · 最多 ${s.cfg.maxOpen} 個倉 · 點差 ≤ ${s.cfg.maxSpreadPct}%`, s.cfg.timeExitMin ? `${s.cfg.timeExitMin} 分鐘時間離場` : '冇時間離場：揸到 stop 或 target'];
+    const base = [`每單風險 ${s.cfg.riskPct}% · 最多 ${s.cfg.maxOpen} 個倉 · 點差 ≤ ${s.cfg.maxSpreadPct}%`, '扣完成本淨回報 ≤ 0 唔做', s.cfg.timeExitMin ? `${s.cfg.timeExitMin} 分鐘時間離場` : '冇時間離場：揸到 stop 或 target'];
     for (const r of base) { ctx.fillStyle = '#94a3b8'; ctx.fillText(`• ${r}`, 40, y); y += 50; }
+    y += 10; ctx.font = `600 36px ${FONT}`; ctx.fillStyle = '#e2e8f0'; ctx.fillText('參考（只評估，唔攔單）', 40, y); y += 55; ctx.font = `34px ${FONT}`;
+    ctx.fillStyle = '#94a3b8'; ctx.fillText(`• Net R:R 參考 ${s.cfg.minNetRR}（扣埋手續費、滑價、funding）`, 40, y); y += 50;
     for (const r of s.rules.active) { ctx.fillStyle = r.auto ? '#fbbf24' : '#34d399'; ctx.fillText(clip(ctx, `${r.auto ? '自動 ·' : '✓'} ${view.ruleLabel(r)}`, w / 2 - 80), 40, y); y += 50; }
     y += 20; ctx.font = `600 36px ${FONT}`; ctx.fillStyle = '#e2e8f0'; ctx.fillText(`等你批嘅規則建議：${s.rules.proposals.length}`, 40, y); y += 55;
     ctx.font = `32px ${FONT}`;
@@ -513,11 +517,11 @@ export function createWorld(canvas, { onPick }) {
       if (px > POS.w - FEED_W - 10) return 'trader';
       return POS.cards?.[Math.floor((px - 20) / (areaW / LIVE_COLS))] ?? null;
     },
-    // Review wall click: a trade id (left), `fred:SYMBOL` for one of Fred's plan charts (right), or null.
+    // Review wall click: a trade id (left), the plan / Past setup id of one of Fred's charts (right), or null (header, gaps).
     reviewAt: uv => {
       const px = uv.x * REVIEW.w, cy = (1 - uv.y) * REVIEW.h;
       if (cy < 110) return null;
-      if (px > REV_W) { const s = REVIEW.fred?.[Math.floor((px - REV_W - 20) / ((REVIEW.w - REV_W - 34) / FRED_CHARTS))]; return s ? `fred:${s}` : null; }
+      if (px > REV_W) return REVIEW.fred?.[Math.floor((px - REV_W - 20) / ((REVIEW.w - REV_W - 34) / FRED_CHARTS))] ?? null;
       const col = Math.min(REV_COLS - 1, Math.floor(px / (REV_W / REV_COLS))), rowI = Math.floor((cy - 110) / ((REVIEW.h - 110) / 2));
       return rowI < 0 || rowI > 1 ? null : REVIEW.ids?.[rowI * REV_COLS + col] ?? null;
     },

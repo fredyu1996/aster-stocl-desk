@@ -59,12 +59,23 @@ export const side = d => (d === 1 || d === 'L' ? 'Long' : 'Short');
 // Coming / Past label on the Picks wall toolbar (core/fred.mjs fredStatus().coming).
 export const COMING = { none: '未畫', partial: '未畫齊', pending: '等入場', filled: '入咗', closed: '已平倉', cancelled: '取消咗', invalid: 'SL / Target 同一邊' };
 // Trade review (core/review.mjs) of a closed plan / resolved Past setup: null when a good review is there, else its status.
-// pickReview waits until exit + 24 h (the stop-hunt window), and retries an error after 30 min.
-export const REVIEW_ST = { wait: '平倉 24 粒鐘後分析', busy: '分析緊…', error: '分析失敗，30 分鐘後再試' };
-export const reviewSt = (rv, exitAt, now = Date.now()) => rv?.error ? REVIEW_ST.error : rv ? null : now < exitAt + 864e5 ? REVIEW_ST.wait : REVIEW_ST.busy;
+// The nightly evaluator (bot/evaluate.mjs, 22:30 UTC) reviews every closed item; one reviewed before exit + 24 h (the stop-hunt
+// window) is partial and re-run the next night (tagged REVIEW_PARTIAL); an error is retried the next night.
+export const REVIEW_ST = { busy: '等今晚分析', error: '分析失敗，今晚再試' };
+export const REVIEW_PARTIAL = '初步（平倉未夠 24 粒鐘）';
+export const reviewSt = rv => rv?.error ? REVIEW_ST.error : rv ? null : REVIEW_ST.busy;
 // review.zone: object, null (entry outside his OB / FVG) or 'unknown' (no marks snapshot).
 export const zoneZh = z => z && typeof z === 'object' ? `${String(z.type).toUpperCase()} ${z.tf ?? ''} · ${z.widthAtr ?? '—'} ATR 闊`
   : z === 'unknown' ? '冇標記紀錄' : '唔喺你個 zone';
+
+// Nightly setup evaluator (core/evaluate.mjs): diagnosis codes, outcomes and sources (Reviewer 每晚重點, 覆盤牆 history viewer).
+export const CODE = { EDGE_TAP_NO_FILL: '掂到 zone 邊冇入到', NEVER_RETURNED: '價冇返嚟 zone', ZONE_BROKEN: 'zone 被 1h 收穿',
+  STOP_IN_LIQUIDITY: 'SL 擺喺流動性入面', STOP_TOO_TIGHT_HUNT: 'SL 太緊俾人掃', TARGET_TOO_FAR: 'Target 太遠', CLEAN_WIN: '乾淨贏', CLEAN_LOSS: '乾淨輸' };
+export const code = c => CODE[c] ?? String(c ?? '').replaceAll('_', ' ');
+// closed = a trade without an evaluation that ended on neither TP nor SL (e.g. a time exit).
+export const EVAL_OUT = { tp: '中 TP', sl: '中 SL', open: '未完', nofill: '冇入到', waiting: '等緊', closed: '已平倉' };
+export const evalOut = o => EVAL_OUT[o] ?? String(o ?? '');
+export const SOURCE = { pmr: 'PMR', smc: 'SMC', fred: '我' };
 
 export const REC = { NEW_ENTRY_ALLOWED: '可以開新倉', REDUCE_ONLY: '只減唔加', CASH_PRIORITY: '現金優先' };
 export const rec = r => REC[r] ?? String(r ?? '—').replaceAll('_', ' ');

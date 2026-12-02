@@ -6,6 +6,7 @@ import { autoLearn, learnSummary, learningRows } from './learn.mjs';
 import { newsTag } from './news.mjs';
 import { timeMachine } from './timemachine.mjs';
 import { FRED_TOL_PCT, trackFred } from './fred.mjs';
+import { recordSetups } from './setups.mjs';
 import { grade, learn, markCheck, preTrade, ruleKey, sizeFor, timeExitMs } from './reviewer.mjs';
 
 export const START = 1000;
@@ -21,7 +22,7 @@ export const DEFAULT_CFG = {
   // Data-collection mode (Fred, 2026-11-29: 「traders 既思路唔洗比 reviewer 限制住先，因為我地而家係要收集多啲 trade」):
   // pmr = take proposals the Reviewer would decline for net R:R (net reward still > 0), approved / learned rules or not being a
   // pick; smc = run the SMC Trader without the crypto Reviewer's rules (SMC_ADJ, the raw settings). Risk sizing, one position
-  // per symbol, max open, spread, exchange size and Fred's own mark veto still apply. Settings → 收集數據模式.
+  // per symbol, max open, spread, exchange size and Fred's own mark veto still apply. Always on: `normalize` forces it.
   collect: { pmr: true, smc: true },
   picks: 6, picksOnly: true, smcScope: 'watch', pmrPreset: PMR_PRESET_DEFAULT, presetRev: PMR_PRESET_REV, pmr: { ...PMR_PRESETS[PMR_PRESET_DEFAULT].pmr },
 };
@@ -54,14 +55,15 @@ export function freshState() {
   return { v: 1, cfg: { ...DEFAULT_CFG, collect: { ...DEFAULT_CFG.collect } }, acct: { start: START, balance: START, equity: START, peak: START, maxDD: 0 },
     seen: {}, orders: [], positions: [], trades: [], decisions: [], events: [], intel: [], reviews: {},
     rules: { active: [], decided: {}, proposals: [], log: [] }, learn: null, scan: [], board: [], cloud: null, lastCycle: null,
-    picks: [], pins: [], skips: [], marks: {}, market: null, fred: { plans: [], past: [] } };
+    picks: [], pins: [], skips: [], marks: {}, market: null, fred: { plans: [], past: [] }, setups: [] };
 }
 
 export function normalize(state) {
   const base = freshState();
   const s = Object.assign(base, state ?? {});
   s.cfg = Object.assign({ ...DEFAULT_CFG }, state?.cfg ?? {});
-  s.cfg.collect = { ...DEFAULT_CFG.collect, ...(state?.cfg?.collect ?? {}) };
+  // Permanent (Fred, 2026-12-02: the Reviewer evaluates, it does not block): whatever an account saved, collection mode is on.
+  s.cfg.collect = { ...DEFAULT_CFG.collect };
   // Accounts saved before presets existed ran v1.4 (pmr {}); Fred switched them to the default preset on 2026-11-26.
   // Fred moved live paper to a new default (rev 1 = loose-2.5R, 2026-11-26; rev 2 = loose-1.5R-hold, 2026-11-26): an account
   // saved under an older rev takes the new default once; his own choice after that stands.
@@ -74,6 +76,7 @@ export function normalize(state) {
   if (!s.marks || typeof s.marks !== 'object' || Array.isArray(s.marks)) s.marks = {};
   if (!s.fred || typeof s.fred !== 'object' || !Array.isArray(s.fred.plans)) s.fred = { plans: [], past: [] };
   if (!Array.isArray(s.fred.past)) s.fred.past = [];
+  if (!Array.isArray(s.setups)) s.setups = [];
   if (s.smc && typeof s.smc === 'object') for (const k of ['trades', 'decisions']) if (!Array.isArray(s.smc[k])) s.smc[k] = [];
   return s;
 }
@@ -230,6 +233,10 @@ export function cycle(input, market, { now = market.t, by = 'cloud', makeScanner
   postmortem(state, { bars, scanners, cfg, now });
   // Fred's own Entry / SL / Target plans (core/fred.mjs, invariant 14): record only, after the traders, never throws.
   trackFred(state, bars, { now, cfg });
+  // Setup log (core/setups.mjs): PMR POIs, linked proposals, Fred's plans / Past setups. Record only.
+  // A recording bug must never abort the cycle after orders / positions changed.
+  try { recordSetups(state, { scanners, now }); delete state.setupsError; }
+  catch (e) { state.setupsError = String(e?.message ?? e).slice(0, 300); }
 
   const equity = equityOf(state);
   Object.assign(state.acct, { equity, peak: Math.max(state.acct.peak, equity) });

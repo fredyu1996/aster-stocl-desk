@@ -195,6 +195,7 @@ test('drawStats: Coming and Past apart, by outcome, zone type and tf; huntedRate
     pastItem('target', rv({ type: 'ob', tf: '1h', widthAtr: 1, depthPct: 50 }, 1.2, false, 2, false)),
     { status: 'won' },
     { status: 'lost', review: { at: 1, error: 'no bars' } },
+    { status: 'lost', review: { ...rv(null, 0.4, false, 2, false), partial: true } }, // not final yet: left out
   ];
   assert.deepEqual(drawStats(items), {
     n: 5,
@@ -223,16 +224,23 @@ const closed = (id, exitAt, over = {}) => plan({ id, exitAt, fillAt: exitAt - 2 
 const pastOf = (id, exitAt, result = 'stop', over = {}) => ({ id, kind: 'past', symbol: 'NVDAUSDT', direction: 1, entry: 100, stop: 99, target: 102,
   t1: exitAt - 3 * H, tf: '1h', marksAt: [], miss: { at: 1, T: exitAt - 2 * H, hind: { result, fillAt: exitAt - 2 * H, exitAt } }, ...over });
 
-test('pickReview: oldest closed item by exit, only 24 h after the exit; open / pending / unresolved never', () => {
+test('pickReview: oldest closed item by exit, right after the exit; a partial review again on a later run; open / pending never', () => {
   const st = { fred: { plans: [closed('p2', T0 + H), closed('open', T0 - 5 * H, { status: 'filled' }), closed('pend', T0 - 5 * H, { status: 'pending', exitAt: null })],
     past: [pastOf('x1', T0), pastOf('xo', T0 - 9 * H, 'open')] } };
-  assert.equal(pickReview(st, T0 + DAY - 1), null, 'waits 24 h so the stop-hunt window is final');
-  assert.equal(pickReview(st, T0 + DAY).id, 'x1');
-  assert.equal(pickReview(st, T0 + H + DAY).id, 'x1', 'oldest exit first, plans and Past setups together');
-  st.fred.past[0].review = { at: T0 + DAY, zone: null };
-  assert.equal(pickReview(st, T0 + H + DAY).id, 'p2');
-  st.fred.plans[0].review = { at: T0 + H + DAY, zone: null };
-  assert.equal(pickReview(st, T0 + 9 * DAY), null, 'a good review is final');
+  assert.equal(pickReview(st, T0 - 1), null, 'not before its exit');
+  assert.equal(pickReview(st, T0).id, 'x1', 'no 24 h wait');
+  assert.equal(pickReview(st, T0 + H).id, 'x1', 'oldest exit first, plans and Past setups together');
+  st.fred.past[0].review = { at: T0 + H, zone: null, partial: true };
+  assert.equal(pickReview(st, T0 + H).id, 'p2', 'new items first');
+  st.fred.plans[0].review = { at: T0 + H, zone: null, partial: true };
+  assert.equal(pickReview(st, T0 + H), null, 'a partial reviewed in this run is not re-picked in it');
+  assert.equal(pickReview(st, T0 + 2 * H).id, 'x1', 'a partial is re-run on a later run');
+  applyReview(st, 'x1', { at: T0 + 2 * H, error: 'HTTP 429' });
+  assert.equal(st.fred.past[0].review.partial, true, 'an error never replaces a partial review');
+  assert.equal(pickReview(st, T0 + 2 * H).id, 'p2', 'a failed refresh is not picked again in the same run');
+  st.fred.plans[0].review = { at: T0 + 2 * DAY, zone: null, partial: false };
+  st.fred.past[0].review = { at: T0 + 2 * DAY, zone: null, partial: false };
+  assert.equal(pickReview(st, T0 + 9 * DAY), null, 'a final review is final');
   assert.equal(pickReview({}, T0), null);
 });
 
@@ -274,6 +282,7 @@ test('analyzeTrade: fetches [fill − 4 d, min(exit + 24 h, now)] of the PMR sou
   assert.ok(!r.error, r.error);
   assert.equal(r.at, T0 + 30 * DAY);
   assert.ok(r.sl && r.tp && Array.isArray(r.verdicts));
+  assert.equal(r.partial, false, 'exit + 24 h has passed');
   assert.ok(reqs.every(q => q.path.includes('markPrice')), 'cfg.pmrSource');
   const starts = reqs.map(q => q.startTime);
   assert.equal(Math.min(...starts), T0 - 4 * DAY - MIN, 'starts 4 d before the fill');
@@ -281,7 +290,7 @@ test('analyzeTrade: fetches [fill − 4 d, min(exit + 24 h, now)] of the PMR sou
   assert.deepEqual(starts, [...starts].sort((a, b) => a - b), 'one request after another, in time order');
   // capped at now
   const reqs2 = [];
-  await analyzeTrade(stOf(), closed('p', T0, { fillAt: T0 - H }), { now: T0 + 2 * H, get: klines(reqs2) });
+  assert.equal((await analyzeTrade(stOf(), closed('p', T0, { fillAt: T0 - H }), { now: T0 + 2 * H, get: klines(reqs2) })).partial, true, 'inside the 24 h window');
   assert.ok(reqs2.every(q => q.startTime < T0 + 2 * H));
 });
 
@@ -314,10 +323,10 @@ test('a manual close: outcome by r, no hunted / reversed, the manual verdict', (
   assert.deepEqual([S.coming.byOutcome.won.n, S.coming.byOutcome.lost.n], [1, 1]);
 });
 
-test('pickReview picks a manual close 24 h after its exit', () => {
+test('pickReview picks a manual close right after its exit', () => {
   const st = { fred: { plans: [closed('m', T0, { status: 'closed', reason: 'manual', r: 0.4 })], past: [] } };
-  assert.equal(pickReview(st, T0 + DAY - 1), null);
-  assert.equal(pickReview(st, T0 + DAY).id, 'm');
+  assert.equal(pickReview(st, T0 - 1), null);
+  assert.equal(pickReview(st, T0).id, 'm');
 });
 
 test('a manual close reads MAE / MFE from the bars fill → exit, never the walk values', () => {

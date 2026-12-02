@@ -104,3 +104,29 @@ textarea, input { width: 100%; background: #0d1426; color: var(--text); border: 
 /* Screen centre while the view follows the mouse: bring the cursor here to look straight ahead. */
 #reticle { position: fixed; left: 50%; top: 50%; width: 10px; height: 10px; margin: -5px 0 0 -5px; border: 1.5px solid #e2e8f066; border-radius: 50%; pointer-events: none; z-index: 1; }
 #reticle[hidden] { display: none; }
+/* 覆盤牆 history viewer (ui/history.mjs): list of past setups / trades on the left, the selected one's chart on the right. */
+dialog.hist { width: min(1400px, calc(100vw - 24px)); height: calc(100vh - 24px); max-width: none; max-height: none; padding: 0; background: #070b16; color: var(--text);
+  border: 1px solid var(--line); border-radius: 12px; display: none; grid-template-columns: 340px minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr); }
+dialog.hist[open] { display: grid; }
+dialog.hist::backdrop { background: rgba(4, 6, 12, .75); backdrop-filter: blur(4px); }
+.hv-top { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; padding: 10px 16px 8px; border-bottom: 1px solid var(--line); }
+.hv-top h2 { margin: 0; font-size: 18px; } .hv-top .muted { font-size: 12.5px; } .hv-top [data-f="x"] { margin-left: auto; }
+.hv-filters { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 16px; border-bottom: 1px solid var(--line); }
+.hv-filters button, .hv-head button { padding: 4px 10px; font-size: 12.5px; white-space: nowrap; }
+.hv-filters .cw-seg { max-width: 100%; overflow-x: auto; }
+.hv-list { list-style: none; margin: 0; padding: 6px; overflow: auto; border-right: 1px solid var(--line); }
+.hv-list button { width: 100%; text-align: left; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; background: transparent; border-color: transparent; padding: 7px 8px; }
+.hv-list button:hover { background: rgba(129, 140, 248, .08); } .hv-list button.on { background: rgba(129, 140, 248, .16); border-color: var(--accent); color: var(--text); font-weight: inherit; }
+.hv-list small { flex-basis: 100%; color: var(--muted); } .hv-src { font-size: 12px; color: #c084fc; } .hv-out { margin-left: auto; font-size: 12.5px; text-align: right; } .hv-out b { font-weight: 500; } .hv-res { line-height: 1.5; }
+.hv-main { overflow: auto; padding: 4px 16px 16px; min-width: 0; }
+.hv-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; } .hv-head h3 { margin: 10px 0; color: var(--text); } .hv-head .cw-seg { margin-left: auto; }
+.hv-fig { height: clamp(280px, 56vh, 640px); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.hv-fig canvas { width: 100%; height: 100%; display: block; }
+.hv-notes { margin: 4px 0; padding-left: 18px; font-size: 13px; } .hv-notes li { margin: 3px 0; }
+.hv-main .chip { cursor: default; }
+dialog.hist button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+@media (max-width: 900px) {
+  dialog.hist { width: 100vw; height: 100vh; border-radius: 0; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 32vh) minmax(0, 1fr); }
+  .hv-list { border-right: 0; border-bottom: 1px solid var(--line); }
+  .hv-fig { height: 46vh; }
+}
