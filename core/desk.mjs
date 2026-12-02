@@ -233,7 +233,9 @@ export function cycle(input, market, { now = market.t, by = 'cloud', makeScanner
   // Fred's own Entry / SL / Target plans (core/fred.mjs, invariant 14): record only, after the traders, never throws.
   trackFred(state, bars, { now, cfg });
   // Setup log (core/setups.mjs): PMR POIs, linked proposals, Fred's plans / Past setups. Record only.
-  recordSetups(state, { scanners, now });
+  // A recording bug must never abort the cycle after orders / positions changed.
+  try { recordSetups(state, { scanners, now }); delete state.setupsError; }
+  catch (e) { state.setupsError = String(e?.message ?? e).slice(0, 300); }
 
   const equity = equityOf(state);
   Object.assign(state.acct, { equity, peak: Math.max(state.acct.peak, equity) });

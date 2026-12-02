@@ -3,17 +3,21 @@
 // The nightly evaluator grades them later; nothing here looks past the cycle that sees the setup.
 import { markCheck } from './reviewer.mjs';
 
-export const SETUPS_MAX = 400;
+// Each source has its own cap (400 in all), so one busy source never evicts another's setups.
+export const SETUP_CAPS = { pmr: 150, smc: 150, fred: 100 };
+export const SETUPS_MAX = Object.values(SETUP_CAPS).reduce((a, b) => a + b, 0);
 const fx = n => Math.round(n * 1e8) / 1e8;
 
-// Append unless the id is known. When the log is full, an item older than the oldest kept is not re-added (Fred's plans and
-// Past setups are re-offered every cycle with their own time), and the oldest is dropped for a new one.
+// Append unless the id is known. When its source is full, an item older than that source's oldest is not added (Fred's plans
+// and Past setups are re-offered every cycle with their own time); otherwise the source's oldest by seenAt is dropped.
 function add(state, s) {
   const list = state.setups ??= [];
   if (list.some(x => x.id === s.id)) return false;
-  if (list.length >= SETUPS_MAX && s.seenAt < list[0].seenAt) return false;
+  const mine = list.filter(x => x.source === s.source), cap = SETUP_CAPS[s.source] ?? 0;
+  const oldest = mine.reduce((o, x) => (o && o.seenAt <= x.seenAt ? o : x), null);
+  if (mine.length >= cap && !(s.seenAt >= oldest?.seenAt)) return false;
   list.push(s);
-  if (list.length > SETUPS_MAX) list.splice(0, list.length - SETUPS_MAX);
+  if (mine.length >= cap) list.splice(list.indexOf(oldest), 1);
   return true;
 }
 

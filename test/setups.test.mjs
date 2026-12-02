@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { cycle, freshState, normalize } from '../core/desk.mjs';
 import { MIN } from '../core/pmr.mjs';
-import { SETUPS_MAX, recordSetups, recordSmc } from '../core/setups.mjs';
+import { SETUP_CAPS, SETUPS_MAX, recordSetups, recordSmc } from '../core/setups.mjs';
 import { framesFrom1m, H, M5, makeCore, smcCycle, smcSource, viewAt, SMC_ADJ, SMC_CFG } from '../core/smc.mjs';
 
 const T0 = Date.parse('2026-11-23T15:00:00Z');
@@ -89,15 +89,53 @@ test("Fred: Coming plans and Past setups are mirrored once, id = plan / past id,
   assert.deepEqual(past.ref, { kind: 'past', id: 'past-a-123' });
 });
 
-test(`cap: at most ${SETUPS_MAX} setups, oldest dropped; a dropped Fred item is not re-added`, () => {
-  const s = freshState();
-  s.setups = Array.from({ length: SETUPS_MAX }, (_, i) => ({ id: `old${i}`, source: 'pmr', seenAt: T0 + i }));
-  s.fred.past = [{ id: 'past-old', symbol: 'X', direction: 1, entry: 2, stop: 1, target: 3, savedAt: T0 - 1 }];
-  recordSetups(s, { now: T0 + SETUPS_MAX, scanners: { NVDAUSDT: scanner('NVDAUSDT') } });
-  assert.equal(s.setups.length, SETUPS_MAX);
-  assert.equal(s.setups[0].id, 'old1');
-  assert.equal(s.setups.at(-1).id, `pmr|NVDAUSDT|${A_T}|${POI_AT}`);
-  assert.ok(!s.setups.some(x => x.id === 'past-old'));
+test(`cap per source (pmr ${SETUP_CAPS.pmr}, smc ${SETUP_CAPS.smc}, fred ${SETUP_CAPS.fred}): oldest of that source dropped, others untouched`, () => {
+  assert.equal(SETUPS_MAX, 400);
+  const s = freshState(), fill = (source, n) => Array.from({ length: n }, (_, i) => ({ id: `${source}${i}`, source, seenAt: T0 + n - i }));
+  // newest first in the array: eviction goes by seenAt, not by position
+  s.setups = [...fill('pmr', SETUP_CAPS.pmr), ...fill('smc', SETUP_CAPS.smc), ...fill('fred', SETUP_CAPS.fred)];
+  const fredItem = (id, savedAt) => ({ id, symbol: 'X', direction: 1, entry: 2, stop: 1, target: 3, savedAt });
+  s.fred.past = [fredItem('past-old', T0), fredItem('past-new', T0 + 1000)];
+  recordSetups(s, { now: T0 + 1000, scanners: { NVDAUSDT: scanner('NVDAUSDT') } });
+  const count = src => s.setups.filter(x => x.source === src).length;
+  assert.deepEqual([count('pmr'), count('smc'), count('fred')], [SETUP_CAPS.pmr, SETUP_CAPS.smc, SETUP_CAPS.fred]);
+  assert.ok(!s.setups.some(x => x.id === `pmr${SETUP_CAPS.pmr - 1}`)); // the oldest PMR went
+  assert.ok(s.setups.some(x => x.id === `pmr|NVDAUSDT|${A_T}|${POI_AT}`));
+  assert.ok(!s.setups.some(x => x.id === `fred${SETUP_CAPS.fred - 1}`)); // the oldest Fred item made room for past-new
+  assert.ok(s.setups.some(x => x.id === 'past-new'));
+  assert.ok(!s.setups.some(x => x.id === 'past-old')); // older than every Fred item kept: not added
+  // a full Fred log never evicts PMR / SMC setups
+  recordSetups(s, { now: T0 + 2000 });
+  assert.equal(count('smc'), SETUP_CAPS.smc);
+});
+
+test('a setup-recording bug never aborts the cycle: the trade state stays and setupsError says why', () => {
+  const bad = (symbol, series) => Object.defineProperty(scanner(symbol), 'tickSize', { get() { throw new Error('rec boom'); } });
+  const s = cycle(freshState(), market(T0), { now: T0, makeScanner: bad });
+  assert.equal(s.setupsError, 'rec boom');
+  assert.equal(s.lastCycle.t, T0);
+  assert.equal(s.scan.length, 1);
+  const ok = cycle(s, market(T0 + 5 * MIN), { now: T0 + 5 * MIN, makeScanner: (symbol) => scanner(symbol) });
+  assert.equal(ok.setupsError, undefined);
+  assert.equal(ok.setups.length, 1);
+});
+
+test('SMC: a recording bug never stops the steps; entries are recorded on steps without a scan too', () => {
+  const now = T0 + 3 * 24 * H;
+  const opened = T => [{ s: 'NVDAUSDT', side: 'L', tf: '15m', kind: 'FVG', lo: 99, hi: 99.5, entry: 99.3, stop: 98.8, target: 101, t: T }];
+  const core = step => ({ h: { prep() {}, positions: () => [], walk() {}, equity: () => 1000, account: () => ({ start: 1000, cash: 1000, pos: {} }), step } });
+  const mk = () => ({ ...freshState(), smc: { acct: null, lastStep: now - 3 * M5, trades: [], decisions: [] } });
+  const mkt = { t: now, universe: { watch: ['NVDAUSDT'] }, bars: { NVDAUSDT: flat(10) }, funding: {} };
+  const s = mk(), seen = [];
+  smcCycle(s, mkt, core(T => { seen.push(T); return { closed: [], scan: { cands: [{ b: 'NVDA', side: 'L', took: true }] }, get opened() { throw new Error('smc rec boom'); } }; }), { now });
+  assert.equal(seen.length, 3);
+  assert.equal(s.smc.lastStep, now);
+  assert.equal(s.smc.decisions.length, 3);
+  assert.equal(s.smc.setupsError, 'smc rec boom');
+  const t = mk();
+  smcCycle(t, mkt, core(T => ({ closed: [], scan: null, opened: opened(T) })), { now });
+  assert.equal(t.setups.filter(x => x.ref?.kind === 'trade').length, 3);
+  assert.equal(t.smc.setupsError, undefined);
 });
 
 test('an old state without setups normalizes to an empty log', () => {

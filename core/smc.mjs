@@ -179,13 +179,15 @@ export function smcCycle(state, market, core, { now = market.t } = {}) {
     c.marks = mk.summary;
     return mk.veto;
   };
+  let setupsError = null;
   for (let T = Math.max(from, end - 288 * M5); T <= end; T += M5) {
     smc.stepT = T;
     const r = runStep(h, D, T, { coins, fund, tick: T >= tickFrom });
     for (const x of r.closed) smc.trades.unshift({ ...smcTrade(x), market: null });
+    // Setup log (record only): a recording bug must not stop the remaining steps or lastStep advancing.
+    try { recordSmc(state, r, T); } catch (e) { setupsError = String(e?.message ?? e).slice(0, 300); }
     if (r.scan) {
       smc.scan = { t: T, cands: r.scan.cands };
-      recordSmc(state, r, T);
       for (const c of r.scan.cands.filter(c => c.took || c.skip === 'TRADING_OFF' || /^MARK/.test(c.skip ?? '')))
         smc.decisions.unshift({ t: T, symbol: `${c.b}USDT`, side: c.side, status: c.took ? 'Entered' : 'Declined', reason: c.took ? `${c.tf} ${c.zone} q ${c.q ?? '?'}` : c.skip, ...(c.took && state.cfg.collect?.smc ? { raw: true } : {}) });
     }
@@ -195,6 +197,7 @@ export function smcCycle(state, market, core, { now = market.t } = {}) {
   smc.acct = h.account();
   smc.equity = h.equity();
   smc.lastStep = end;
+  if (setupsError) smc.setupsError = setupsError; else delete smc.setupsError;
   smc.trades = smc.trades.slice(0, 300);
   smc.decisions = smc.decisions.slice(0, 100);
   return state;
