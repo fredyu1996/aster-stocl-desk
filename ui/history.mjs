@@ -21,7 +21,7 @@ export function historyItems(state) {
   for (const s of state.setups ?? []) {
     const plan = s.source === 'fred' ? plans.get(s.ref?.id) ?? null : null;
     items.set(s.id, { id: s.id, keys: [s.id], source: s.source, symbol: s.symbol, direction: s.direction, entry: s.entry, stop: s.stop, target: s.target,
-      zone: s.zone ?? null, fib: s.fib ?? null, skip: s.skip ?? null, start: s.eval?.start ?? startOf(s, plan), eval: s.eval ?? null, plan, trade: null });
+      zone: s.zone ?? null, fib: s.fib ?? null, skip: s.skip ?? null, start: s.eval?.start ?? startOf(s, plan), eval: s.eval ?? null, plan, trade: null, setup: true });
   }
   const join = (id, source, t, start, zone, plan = null) => {
     const it = items.get(id);
@@ -46,8 +46,20 @@ function facts(it) {
   const exit = t ? { exitAt: t.exitAt, exit: t.exit } : { exitAt: e?.exitAt ?? null, exit: e?.outcome === 'tp' ? it.target : e?.outcome === 'sl' ? it.stop : null };
   const why = String(t?.status === 'closed' ? 'closed' : t?.status ?? t?.reason ?? '');
   const out = e && !e.partial ? e.outcome : t ? (/^(target|won)/i.test(why) ? 'tp' : /^(stop|lost)/i.test(why) ? 'sl' : 'closed') : 'waiting';
-  return { ...fill, ...exit, out, r: t?.r ?? e?.r ?? null };
+  return { ...fill, ...exit, out };
 }
+
+// The setup's evaluation and the real trade on separate lines (an evaluation's outcome is never shown with a trade's R):
+// [{ text, cls }], the setup line for logged setups, the trade line when a real trade / closed plan joined the row.
+export function resultLines(it) {
+  const e = it.eval, t = it.trade, cls = x => x > 0 ? 'up' : x < 0 ? 'down' : 'muted', lines = [];
+  if (it.setup) lines.push(!e ? { text: 'Setup：未評估', cls: 'muted' } : e.error ? { text: 'Setup：分析失敗', cls: 'muted' }
+    : { text: `Setup：${e.partial ? '等緊 · 初步 ' : ''}${zh.evalOut(e.outcome)}${e.filled ? ` ${rr(e.r)}` : ''}`.trimEnd(),
+      cls: e.partial ? 'muted' : e.outcome === 'tp' ? 'up' : e.outcome === 'sl' ? 'down' : cls(e.r) });
+  if (t) lines.push({ text: `實際交易：${it.source === 'fred' ? zh.fredSt(t) : zh.ex(t.reason)} ${rr(t.r)}`.trimEnd(), cls: cls(t.r) });
+  return lines;
+}
+const linesHTML = it => resultLines(it).map(l => `<b class="${l.cls}">${esc(l.text)}</b>`).join('<br>');
 
 const SRC = [['all', '全部'], ['pmr', 'PMR'], ['smc', 'SMC'], ['fred', '我']];
 const OUTS = [['all', '全部結果'], ...['tp', 'sl', 'open', 'nofill', 'waiting', 'closed'].map(o => [o, zh.evalOut(o)])];
@@ -101,7 +113,6 @@ export function createHistory(api) {
   }
 
   const shown = () => list.filter(x => (src === 'all' || x.source === src) && (out === 'all' || x.out === out));
-  const outLabel = it => it.eval?.error ? '分析失敗' : it.eval?.partial && !it.trade ? `等緊 · 初步 ${zh.evalOut(it.eval.outcome)}` : zh.evalOut(it.out);
 
   function detail(it) {
     if (!it) return '<p class="cw-empty">冇 setup 符合呢個篩選。</p>';
@@ -109,12 +120,12 @@ export function createHistory(api) {
     const evalLine = !e ? '未評估：每晚 22:30 UTC 會分析' : e.error ? `分析失敗（${e.error}），今晚再試` : `評估於 ${when(e.at)}${e.partial ? ' · 初步，聽晚再評' : ''}`
       + `${Number.isFinite(e.mae) ? ` · MAE ${e.mae.toFixed(2)}R · MFE ${(e.mfe ?? 0).toFixed(2)}R` : ''}`;
     return `<div class="hv-head"><h3>${esc(it.symbol.replace('USDT', ''))} ${zh.side(it.direction)} · ${esc(zh.SOURCE[it.source] ?? it.source)} · ${when(it.start)}</h3>
-      <b class="${it.out === 'tp' ? 'up' : it.out === 'sl' ? 'down' : 'muted'}">${esc(outLabel(it))} ${rr(it.r)}</b>
+      <div class="hv-res">${linesHTML(it)}</div>
       <div class="cw-seg" role="group" aria-label="時框">${['1h', '15m'].map(x => `<button data-f="tf:${x}" class="${tf === x ? 'on' : ''}" aria-pressed="${tf === x}">${x}</button>`).join('')}</div></div>
       <div class="hv-fig"><canvas aria-label="${esc(it.symbol)} ${tf} chart"></canvas></div>
       <p class="muted">Entry ${fmt(it.entry)} · SL ${fmt(it.stop)} · TP ${fmt(it.target)}${it.zone ? ` · zone ${fmt(it.zone.lo)}–${fmt(it.zone.hi)}` : ''}${it.fib ? ` · Fib ${it.fib.ret}` : ''}
         · 入 ${it.fillAt ? `${when(it.fillAt)} @ ${fmt(it.fill)}${(t?.fillType ?? e?.fillType) === 'market' ? '（市價入）' : ''}` : '—'} · 出 ${it.exitAt ? `${when(it.exitAt)} @ ${fmt(it.exit)}` : '—'}</p>
-      ${t ? `<p>實際交易：入 ${fmt(t.fill ?? t.entry)} → 出 ${fmt(t.exit)} · ${esc(t.account === 'pmr' || t.account === 'smc' ? zh.ex(t.reason) : zh.fredSt(t))} ${rr(t.r)}
+      ${t ? `<p>實際交易：入 ${fmt(t.fill ?? t.entry)} → 出 ${fmt(t.exit)} · ${esc(it.source === 'fred' ? zh.fredSt(t) : zh.ex(t.reason))} ${rr(t.r)}
         ${t.account === 'pmr' ? ` <button data-f="review:${esc(t.id)}">覆盤評分</button>` : ''}</p>` : ''}
       ${it.skip ? `<p class="muted">SMC 冇入：${esc(it.skip)}</p>` : ''}
       <p class="muted">${esc(evalLine)}</p>
@@ -134,7 +145,7 @@ export function createHistory(api) {
         <div class="cw-seg" role="group" aria-label="結果">${seg('out', OUTS, out)}</div></div>
       <ul class="hv-list" aria-label="過往 setup">${rows.map(it => `<li><button data-f="id:${esc(it.id)}" class="${it.id === sel ? 'on' : ''}" aria-current="${it.id === sel}">
         <b>${esc(it.symbol.replace('USDT', ''))}</b> ${zh.side(it.direction)} <span class="hv-src">${esc(zh.SOURCE[it.source] ?? it.source)}</span>
-        <span class="hv-out ${it.out === 'tp' ? 'up' : it.out === 'sl' ? 'down' : 'muted'}">${esc(outLabel(it))} ${rr(it.r)}</span>
+        <span class="hv-out">${linesHTML(it)}</span>
         <small>${when(it.start)}${it.eval?.codes?.length ? ` · ${esc(zh.code(it.eval.codes[0]))}` : ''}</small></button></li>`).join('') || '<li class="cw-empty">未有</li>'}</ul>
       <section class="hv-main">${detail(rows.find(x => x.id === sel))}</section>`;
     dlg.querySelector('.hv-list').scrollTop = scroll;

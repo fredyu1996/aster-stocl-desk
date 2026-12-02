@@ -117,7 +117,7 @@ dialog.hist::backdrop { background: rgba(4, 6, 12, .75); backdrop-filter: blur(4
 .hv-list { list-style: none; margin: 0; padding: 6px; overflow: auto; border-right: 1px solid var(--line); }
 .hv-list button { width: 100%; text-align: left; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; background: transparent; border-color: transparent; padding: 7px 8px; }
 .hv-list button:hover { background: rgba(129, 140, 248, .08); } .hv-list button.on { background: rgba(129, 140, 248, .16); border-color: var(--accent); color: var(--text); font-weight: inherit; }
-.hv-list small { flex-basis: 100%; color: var(--muted); } .hv-src { font-size: 12px; color: #c084fc; } .hv-out { margin-left: auto; font-size: 12.5px; }
+.hv-list small { flex-basis: 100%; color: var(--muted); } .hv-src { font-size: 12px; color: #c084fc; } .hv-out { margin-left: auto; font-size: 12.5px; text-align: right; } .hv-out b { font-weight: 500; } .hv-res { line-height: 1.5; }
 .hv-main { overflow: auto; padding: 4px 16px 16px; min-width: 0; }
 .hv-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; } .hv-head h3 { margin: 10px 0; color: var(--text); } .hv-head .cw-seg { margin-left: auto; }
 .hv-fig { height: clamp(280px, 56vh, 640px); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }

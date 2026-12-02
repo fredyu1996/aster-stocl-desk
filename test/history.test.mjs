@@ -34,3 +34,21 @@ test('historyItems: setups joined with their trades, trade-only rows, outcome, n
   assert.equal(f.out, 'tp');
   assert.equal(f.source, 'fred');
 });
+
+test('resultLines: the setup evaluation and the real trade on separate lines, never one label', async () => {
+  const { resultLines } = await import('../ui/history.mjs');
+  const zh = await import('../ui/zh.mjs');
+  const s = freshState();
+  const id = pmrId('CRCLUSDT', T - 2 * H, T - H);
+  s.setups = [{ id, source: 'pmr', symbol: 'CRCLUSDT', direction: 1, zone: null, entry: 99.5, stop: 99, target: 104, poiAt: T - H, seenAt: T,
+    eval: { at: T + 30 * H, start: T - H, filled: false, fillAt: null, outcome: 'nofill', r: null, codes: ['NEVER_RETURNED'], notes: [], partial: false } },
+  { id: 'smc|MUUSDT|1', source: 'smc', symbol: 'MUUSDT', direction: -1, zone: null, entry: 10, stop: 11, target: 8, seenAt: T + 5 * H,
+    eval: { at: T + 30 * H, start: T + 5 * H, filled: true, outcome: 'sl', r: -1, codes: [], notes: [], partial: true } }];
+  s.trades = [{ id: 'pmr-a', symbol: 'CRCLUSDT', direction: 1, entry: 99.6, stop: 99, target: 104, entryAt: T + 10 * 60e3, exit: 100.5, exitAt: T + 2 * H, reason: 'Target', r: 1.5,
+    plan: { pattern: { t: T - 2 * H }, poi: { type: 'FVG', lo: 99, hi: 100, knownAt: T - H } } }];
+  s.fred.plans = [{ id: 'f1', symbol: 'NVDAUSDT', direction: -1, entry: 181, stop: 183, target: 175, status: 'closed', reason: 'manual', activeAfter: T + 3 * H, fill: 181, fillAt: T + 4 * H, exit: 179, exitAt: T + 6 * H, r: 0.9 }];
+  const items = historyItems(s), get = k => resultLines(items.find(x => x.id === k)).map(l => l.text);
+  assert.deepEqual(get(id), ['Setup：冇入到', `實際交易：${zh.ex('Target')} +1.50R`]);
+  assert.deepEqual(get('smc|MUUSDT|1'), ['Setup：等緊 · 初步 中 SL -1.00R']);
+  assert.deepEqual(get('f1'), [`實際交易：${zh.fredSt(s.fred.plans[0])} +0.90R`], 'a trade-only row has no setup line');
+});
