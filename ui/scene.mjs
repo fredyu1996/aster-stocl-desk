@@ -8,7 +8,7 @@ import { FRED_CHARTS, fredCharts, isClosed, liveFredPlans } from '../core/fred.m
 export const DESKS = [
   { id: 'screener', key: '1', name: 'Screener 篩選', role: '1H 形態 → 15m POI → 5m 入場', color: 0x38bdf8, x: -6, z: -4 },
   { id: 'trader', key: '2', name: 'PMR Trader', role: 'Paper 成交 · stop · target', color: 0x818cf8, x: 6, z: -4 },
-  { id: 'reviewer', key: '3', name: 'Reviewer 審核', role: 'Net R:R 把關 · 評分 · 規則', color: 0xc084fc, x: -6, z: 3 },
+  { id: 'reviewer', key: '3', name: 'Reviewer 審核', role: '評估 · 每晚重點', color: 0xc084fc, x: -6, z: 3 },
   { id: 'intel', key: '4', name: '市場情報', role: 'Taker 資金流 · 成交量 · 市況', color: 0x34d399, x: 6, z: 3 },
   { id: 'smc', key: '6', name: 'SMC Trader', role: 'Crypto desk 嘅 SMC 做股票 perp', color: 0xf472b6, x: 11, z: -7.6 },
 ];
@@ -431,10 +431,13 @@ export function createWorld(canvas, { onPick }) {
     const { ctx, w, h } = RULES, s = view.state;
     ctx.fillStyle = '#070b16'; ctx.fillRect(0, 0, w, h);
     header(ctx, w, 'Reviewer 規則 · Agent 通訊', '#34d399', 50);
-    ctx.font = `600 36px ${FONT}`; ctx.fillStyle = '#e2e8f0'; ctx.fillText('生效規則（你批准咗）', 40, 160);
+    // Hard limits still stop a trade; net R:R and the rules are evaluation only (invariant 13).
+    ctx.font = `600 36px ${FONT}`; ctx.fillStyle = '#e2e8f0'; ctx.fillText('硬限制（照舊會擋單）', 40, 160);
     let y = 215; ctx.font = `34px ${FONT}`;
-    const base = [`扣埋手續費、滑價、funding 後 Net R:R ≥ ${s.cfg.minNetRR}`, `每單風險 ${s.cfg.riskPct}% · 最多 ${s.cfg.maxOpen} 個倉 · 點差 ≤ ${s.cfg.maxSpreadPct}%`, s.cfg.timeExitMin ? `${s.cfg.timeExitMin} 分鐘時間離場` : '冇時間離場：揸到 stop 或 target'];
+    const base = [`每單風險 ${s.cfg.riskPct}% · 最多 ${s.cfg.maxOpen} 個倉 · 點差 ≤ ${s.cfg.maxSpreadPct}%`, '扣完成本淨回報 ≤ 0 唔做', s.cfg.timeExitMin ? `${s.cfg.timeExitMin} 分鐘時間離場` : '冇時間離場：揸到 stop 或 target'];
     for (const r of base) { ctx.fillStyle = '#94a3b8'; ctx.fillText(`• ${r}`, 40, y); y += 50; }
+    y += 10; ctx.font = `600 36px ${FONT}`; ctx.fillStyle = '#e2e8f0'; ctx.fillText('參考（只評估，唔攔單）', 40, y); y += 55; ctx.font = `34px ${FONT}`;
+    ctx.fillStyle = '#94a3b8'; ctx.fillText(`• Net R:R 參考 ${s.cfg.minNetRR}（扣埋手續費、滑價、funding）`, 40, y); y += 50;
     for (const r of s.rules.active) { ctx.fillStyle = r.auto ? '#fbbf24' : '#34d399'; ctx.fillText(clip(ctx, `${r.auto ? '自動 ·' : '✓'} ${view.ruleLabel(r)}`, w / 2 - 80), 40, y); y += 50; }
     y += 20; ctx.font = `600 36px ${FONT}`; ctx.fillStyle = '#e2e8f0'; ctx.fillText(`等你批嘅規則建議：${s.rules.proposals.length}`, 40, y); y += 55;
     ctx.font = `32px ${FONT}`;

@@ -498,7 +498,7 @@ function learnHTML() {
   const need = 2 * 6 + 10;
   const log = (state.rules.log ?? []).slice(0, 8).map(x => `<li class="${x.kind === 'learned' ? 'up' : 'muted'}">${hhmm(x.t)} ${x.kind === 'learned' ? '學到' : '退役'} · ${esc(ruleLabel({ rule: x.key.split(':')[0], value: x.key.split(':').slice(1).join(':') }))} · <span class="muted">${esc(x.evidence)}</span></li>`).join('');
   return `<h3>自己學習</h3>
-    <p class="muted">Reviewer 會一齊用三種數據學：每晚回測嘅交易（同 live 用緊嘅版本同 K 線）、live 交易、被拒絕 proposal 嘅重播。數據按時間分兩半，一組 setup 喺前半蝕、喺後半都蝕（每半 n ≥ 6，平均 ≤ −0.15R / −0.1R，合共 ≤ −3R），而且兩半都差過其他交易，就會自動加一條「唔做」規則，即刻生效。你撳「移除」佢就唔會再學返；如果之後嗰組唔再蝕，佢會自動退役。自動規則加埋最多擋一半交易。</p>
+    <p class="muted">Reviewer 會一齊用三種數據學：每晚回測嘅交易（同 live 用緊嘅版本同 K 線）、live 交易、被拒絕 proposal 嘅重播。數據按時間分兩半，一組 setup 喺前半蝕、喺後半都蝕（每半 n ≥ 6，平均 ≤ −0.15R / −0.1R，合共 ≤ −3R），而且兩半都差過其他交易，就會自動加一條「唔做」規則。Reviewer 只做評估：規則只會喺決定度記低（收集模式照做），唔會擋單。你撳「移除」佢就唔會再學返；如果之後嗰組唔再蝕，佢會自動退役。自動規則加埋最多覆蓋一半交易。</p>
     <div class="stats"><div><small>樣本</small><b>${rows.length}</b></div><div><small>回測 / live / 重播</small><b>${['bt', 'live', 'replay'].map(k => rows.filter(r => r.src === k).length).join(' / ')}</b></div>
       <div><small>樣本合共</small><b>${rows.length ? `${rows.reduce((a, r) => a + r.R, 0).toFixed(1)}R` : '—'}</b></div><div><small>自動規則</small><b>${state.rules.active.filter(r => r.auto).length}</b></div></div>
     <p class="muted">回測樣本：${L ? `${hhmm(L.at)} 讀取 · 報告 ${new Date(L.t).toLocaleDateString('en-CA')} · ${L.rows.length} 單 · ${L.days ?? '—'} 日 · ${L.symbols ?? '—'} 隻 · ${esc(PMR_PRESETS[L.preset]?.label ?? L.preset)} · ${L.source === 'mark' ? 'Mark' : '成交'} K 線${match ? '' : ' · <span class="warn">同 live 版本 / K 線唔夾，冇用</span>'}` : '未讀到（每晚回測寫完先有）'}${rows.length < need ? ` · <span class="warn">要 ≥ ${need} 單先開始學（而家 ${rows.length}）</span>` : ''}${I?.split ? ` · 前後分界 ${new Date(I.split).toLocaleDateString('en-CA')}` : ''}</p>
@@ -513,9 +513,9 @@ function reviewer() {
     <td>${esc(zh.why(d))}</td><td>${Number.isFinite(d.netRR) ? d.netRR.toFixed(2) : ''}</td><td>${d.plan.grade}</td>
     <td title="${esc(tmLine(d.plan.tm))}">${d.plan.tm ? `${TM_ZH[d.plan.tm.tag]} ${d.plan.tm.share == null ? '' : Math.round(d.plan.tm.share * 100) + '%'}` : '—'}</td><td title="${esc(newsLine(d.plan.news))}">${d.plan.news ? NEWS_ZH[d.plan.news.tag] : '—'}</td></tr>`);
   return `<h2>Reviewer 審核</h2>
-    <p class="muted">Reviewer 只做評估，唔會攔單：每個 proposal 都計扣埋 taker 手續費（每邊 ${state.cfg.fee * 100}%）、離場滑價（${state.cfg.slip * 100}%）同持倉期內嘅 funding 之後嘅 net R:R（參考下限 ${state.cfg.minNetRR}）、評 A–F、記低生效規則（自動學到嘅同你批准嘅）會點判，但規則、R:R 同心水都唔會令單被拒絕，單會標「收集模式」同記低略過咗乜。照舊攔嘅硬限制：扣完成本淨回報 ≤ 0、槓桿上限、點差 ≤ ${state.cfg.maxSpreadPct}%、交易所 size 限制、持倉上限、同一隻股已有倉、你手畫嘅 chart 標記（同你最新 MSS 對頭，或者 entry 喺你反方向 FVG / OB 入面）。你有三次覆盤講同一樣嘢，會建議新規則，要你批准。</p>
+    <p class="muted">Reviewer 只做評估，唔會攔單：每個 proposal 都計扣埋 taker 手續費（每邊 ${state.cfg.fee * 100}%）、離場滑價（${state.cfg.slip * 100}%）同持倉期內嘅 funding 之後嘅 net R:R（參考下限 ${state.cfg.minNetRR}）、評 A–F、記低規則（自動學到嘅同你批准嘅）會點判，但規則、R:R 同心水都唔會令單被拒絕，單會標「收集模式」同記低略過咗乜。照舊攔嘅硬限制：扣完成本淨回報 ≤ 0、槓桿上限、點差 ≤ ${state.cfg.maxSpreadPct}%、交易所 size 限制、持倉上限、同一隻股已有倉、你手畫嘅 chart 標記（同你最新 MSS 對頭，或者 entry 喺你反方向 FVG / OB 入面）。你有三次覆盤講同一樣嘢，會建議新規則，要你批准。</p>
     ${lessonsBlock()}
-    <h3>生效規則</h3><ul class="rules">${active || '<li class="muted">冇。淨係基本檢查。</li>'}</ul>
+    <h3>規則（只記錄，唔攔單）</h3><ul class="rules">${active || '<li class="muted">冇。淨係基本檢查。</li>'}</ul>
     ${learnHTML()}
     <h3>規則建議（嚟自你嘅覆盤）</h3><ul class="rules">${props || '<li class="muted">冇建議：證據未夠。</li>'}</ul>
     <h3>決定</h3>${table(['時間', '股票', '決定', '原因', 'Net R:R', 'Setup', '時光機', '新聞'], dec)}
@@ -769,14 +769,14 @@ function settings() {
   return `<h2>設定</h2>
     <h3>PMR 策略版本</h3>
     <label>PMR Trader 用<select data-pmr>${Object.entries(PMR_PRESETS).map(([k, p]) => `<option value="${k}" ${c.pmrPreset === k ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}${preset ? '' : '<option selected>自訂</option>'}</select></label>
-    <p class="muted">而家：displacement ≥ ${P.dispAtr} ATR · POI 距離 ≤ ${P.poiDistAtr} ATR · 回測 ≤ ${P.retestMin} 分鐘 · 5m MSS ≤ ${P.mssMin} 分鐘 · 入場窗 ${P.entryWindowMin} 分鐘 · target ${P.targetR ? `固定 ${P.targetR}R` : '1H measured move'} · ${c.timeExitMin ? `${c.timeExitMin} 分鐘時間離場` : '冇時間離場（揸到 stop 或 target）'} · net R:R ≥ ${c.minNetRR}${edited ? '（R:R 手動改過）' : ''}。
-    轉版本會一齊改 Scanner 參數同 net R:R 下限；已經掛咗嘅單同持倉照舊。「放寬 + 1.5R · 冇時間離場」喺 mark price 回測（12 隻 × 499 日）得 20 單、+12.3R，前後兩半 +2.8R（4 單）/ +9.5R（16 單），持倉中位 13 粒鐘，冇計 funding：樣本細，係 paper 試驗。</p>
+    <p class="muted">而家：displacement ≥ ${P.dispAtr} ATR · POI 距離 ≤ ${P.poiDistAtr} ATR · 回測 ≤ ${P.retestMin} 分鐘 · 5m MSS ≤ ${P.mssMin} 分鐘 · 入場窗 ${P.entryWindowMin} 分鐘 · target ${P.targetR ? `固定 ${P.targetR}R` : '1H measured move'} · ${c.timeExitMin ? `${c.timeExitMin} 分鐘時間離場` : '冇時間離場（揸到 stop 或 target）'} · net R:R 參考 ${c.minNetRR}${edited ? '（R:R 手動改過）' : ''}。
+    轉版本會一齊改 Scanner 參數同 net R:R 參考下限；已經掛咗嘅單同持倉照舊。「放寬 + 1.5R · 冇時間離場」喺 mark price 回測（12 隻 × 499 日）得 20 單、+12.3R，前後兩半 +2.8R（4 單）/ +9.5R（16 單），持倉中位 13 粒鐘，冇計 funding：樣本細，係 paper 試驗。</p>
     <h3>Reviewer</h3>
     <p class="muted">Reviewer 只做評估，唔會攔單（規則 / R:R / picks）。硬限制照舊：交易關、同一隻股已有倉、持倉上限、交易所最少落單量、點差、你嘅標記 veto、你撳 ✕ 拒絕、扣完成本淨回報 ≤ 0、槓桿上限。</p>
     <h3>戶口同風險</h3>
     <div class="grid">${num('universe', 'Watch 幾多隻（成交額排名）', 1)}${num('minVolume', '最少 24h 成交額（USDT）', 1000)}
     ${num('riskPct', '每單風險（淨值 %）')}${num('maxNotional', '每單最大名義（USDT）')}${num('levCap', '總槓桿上限（×）')}
-    ${num('maxOpen', '持倉 + 掛單上限', 1)}${num('picks', '北牆心水數目', 1)}${num('minNetRR', '最少 net R:R')}${num('maxSpreadPct', '最大點差 %')}
+    ${num('maxOpen', '持倉 + 掛單上限', 1)}${num('picks', '北牆心水數目', 1)}${num('minNetRR', 'Net R:R 參考下限（只評估）')}${num('maxSpreadPct', '最大點差 %')}
     ${num('fee', '每邊 taker 手續費（0.0004 = 0.04%）')}${num('slip', '離場滑價（0.0005 = 0.05%）')}${num('timeExitMin', '時間離場（分鐘，留空 = 冇）', 1, '冇')}${num('fredTolPct', '你嘅 plan：差幾多 % 都當市價入（0.1 = 0.1%）')}
     <label>一定要 watch（逗號分隔）<input data-cfg="always" value="${esc(c.always.join(','))}"></label>
     <label>排除（逗號分隔）<input data-cfg="exclude" value="${esc(c.exclude.join(','))}"></label></div>
