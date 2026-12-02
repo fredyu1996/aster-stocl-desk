@@ -16,7 +16,7 @@ const tightHunt = sl => !!sl?.hunted && sl.pastStopAtr != null && sl.pastStopAtr
 const round = (x, d) => x == null || !Number.isFinite(x) ? null : Math.round(x * 10 ** d) / 10 ** d;
 
 // 1h bars (t = close time) from 1m bars closed <= at.
-function hours(bars1m, at) {
+export function hours(bars1m, at) {
   const m = new Map();
   for (const b of bars1m) {
     if (b.t > at) continue;
@@ -35,7 +35,7 @@ export function atr1h(bars1m, at, n = 14) {
 }
 
 // 3-bar fractals on 1h bars closed <= at: a bar's high (low) beats both neighbours; the right neighbour closed <= at too.
-function swings(bars1m, at) {
+export function swings(bars1m, at) {
   const hs = hours(bars1m, at), highs = [], lows = [];
   for (let i = 1; i < hs.length - 1; i++) {
     if (hs[i].h > hs[i - 1].h && hs[i].h > hs[i + 1].h) highs.push(hs[i].h);
@@ -169,7 +169,7 @@ function kindStats(items) {
 }
 
 const RETRY = 30 * MIN, FETCH_CHUNK = 7 * 24 * H; // one fetchBars call reads at most 8 × 1500 min: 7 d fits
-// The item to review this cycle, from closed plans (won / lost / manual 'closed') and resolved Past setups (事後 target / stop), oldest exit
+// The next item to review (the nightly evaluator loops until none), from closed plans (won / lost / manual 'closed') and resolved Past setups (事後 target / stop), oldest exit
 // first: one with no review once exit + 24 h has passed (the stop-hunt window is final), else a failed one (review.error)
 // 30 min after its last run. A good review is final: never re-run.
 export function pickReview(state, now) {
@@ -178,16 +178,23 @@ export function pickReview(state, now) {
   return items.find(i => !i.review && now >= times(i).exitT + HUNT_MS) ?? items.find(i => i.review?.error && now - i.review.at >= RETRY) ?? null;
 }
 
+// 1m bars (t = close time) closing in (from, to], fetched in 7-day chunks one after another (Aster answers 429 to bursts).
+export async function fetchRange(symbol, from, to, { source = 'trade', get } = {}) {
+  const raw = [];
+  for (let s = from; s < to; s += FETCH_CHUNK)
+    raw.push(...await fetchBars(symbol, { since: s - 1, minutes: FETCH_CHUNK / MIN, now: Math.min(s + FETCH_CHUNK, to), source, get }));
+  const seen = new Set();
+  return raw.sort((a, b) => a.t - b.t).filter(b => !seen.has(b.t) && seen.add(b.t));
+}
+
 // Fetches its own 1m bars of cfg.pmrSource for [fill − 4 d, min(exit + 24 h, now)] (the 4 d before the fill feed ATR,
-// swings and firstRetest) in 7-day chunks, one after another (Aster answers 429 to bursts), then reviews. Never rejects.
+// swings and firstRetest), then reviews. Never rejects. Run by the nightly evaluator (bot/evaluate.mjs).
 export async function analyzeTrade(state, item, { now, get } = {}) {
   try {
     const { fillT, exitT } = times(item);
     if (fillT == null || exitT == null) throw new Error('not a closed trade');
-    const source = state.cfg?.pmrSource === 'mark' ? 'mark' : 'trade', to = Math.min(exitT + HUNT_MS, now), raw = [];
-    for (let s = fillT - 4 * 24 * H; s < to; s += FETCH_CHUNK)
-      raw.push(...await fetchBars(item.symbol, { since: s - 1, minutes: FETCH_CHUNK / MIN, now: Math.min(s + FETCH_CHUNK, to), source, get }));
-    const seen = new Set(), bars1m = raw.sort((a, b) => a.t - b.t).filter(b => !seen.has(b.t) && seen.add(b.t));
+    const source = state.cfg?.pmrSource === 'mark' ? 'mark' : 'trade';
+    const bars1m = await fetchRange(item.symbol, fillT - 4 * 24 * H, Math.min(exitT + HUNT_MS, now), { source, get });
     // an empty (pre-listing / outage) window would give a believable wrong review: an error, retried in 30 min
     if (!bars1m.length) throw new Error('no bars');
     return { at: now, ...reviewTrade(item, { bars1m, cfg: state.cfg }) };

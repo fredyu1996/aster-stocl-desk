@@ -1,0 +1,27 @@
+name: nightly evaluator
+# Grades every logged setup (fill, outcome, diagnosis codes), reviews Fred's closed plans and writes state.lessons
+# (bot/evaluate.mjs). Record only. 22:30 UTC = after the US close; manual runs via workflow_dispatch.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '30 22 * * *'
+concurrency:
+  group: evaluate
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test
+      - run: node bot/evaluate.mjs
+        env:
+          DATA_TOKEN: ${{ secrets.DATA_TOKEN }}
+          DATA_REPO: ${{ vars.DATA_REPO || 'fredyu1996/aster-desk-data' }}
+          DATA_BRANCH: ${{ vars.DATA_BRANCH || 'stocks-state' }}
