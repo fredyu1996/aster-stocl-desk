@@ -526,7 +526,7 @@ function reviewer() {
 // 每晚重點 (Fred, 2026-12-02: 「夜晚run 一次, 然後記低重點, 比trading agents 去學」): state.lessons from the nightly evaluator
 // (core/evaluate.mjs lessons): per source tonight and the last 30 days, top 3 diagnoses with rate and n, key points.
 const LESSON_SRC = [['pmr', 'PMR'], ['smc', 'SMC'], ['fred', '我']];
-const lessonCounts = x => `n ${x.n} · ${['tp', 'sl', 'open', 'nofill', 'waiting'].filter(o => x.outcomes?.[o]).map(o => `${zh.evalOut(o)} ${x.outcomes[o]}`).join(' · ') || '冇結果'}`;
+const lessonCounts = x => `n ${x.n} · ${['tp', 'sl', 'closed', 'open', 'nofill', 'waiting'].filter(o => x.outcomes?.[o]).map(o => `${zh.evalOut(o)} ${x.outcomes[o]}`).join(' · ') || '冇結果'}`;
 const lessonTop = x => (x.top ?? []).map(t => `${zh.code(t.code)} ${Math.round(t.rate * 100)}%（${t.n}/${x.n}）`).join(' · ');
 function lessonsBlock() {
   const L = state.lessons;
