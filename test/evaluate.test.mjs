@@ -234,7 +234,7 @@ test('lessons: per source counts, top 3 codes with rate and n, small under 10, C
   assert.equal(L.at, NOW);
   const p = L.night.pmr;
   assert.equal(p.n, 11);
-  assert.deepEqual(p.outcomes, { tp: 2, sl: 4, open: 0, nofill: 5, waiting: 1 });
+  assert.deepEqual(p.outcomes, { tp: 2, sl: 4, open: 0, nofill: 5, closed: 0, waiting: 1 });
   assert.deepEqual(p.top, [{ code: 'EDGE_TAP_NO_FILL', n: 5, rate: 0.455 }, { code: 'STOP_IN_LIQUIDITY', n: 3, rate: 0.273 }, { code: 'CLEAN_WIN', n: 2, rate: 0.182 }]);
   assert.equal(p.small, false);
   assert.equal(p.points.length, 3);
@@ -286,4 +286,28 @@ test('runEvaluations: sequential fetch per symbol, evals applied onto a fresh co
   assert.equal(byId.bad.eval.error, 'HTTP 429');
   assert.ok(byId['cycle-new'] && !byId['cycle-new'].eval);
   assert.equal(next.lessons.night.pmr.n, 1);
+});
+
+test("Fred's closed plans keep their own fill / exit / R: a manual close is never re-walked to TP / SL", () => {
+  // He closed at 100.8 two hours in; the bars later reach TP (102.2) and would have made it a win.
+  const bars = series({ [T0 + 5 * H]: [100.6, 102.2] });
+  const closed = fredPlan({ status: 'closed', reason: 'manual', fill: 100, fillType: 'limit', fillAt: T0 + 30 * MIN, exit: 100.8, exitAt: T0 + 2 * H, r: 1.37, mae: null, mfe: null });
+  const e = evaluateSetup(FRED, bars, { cfg, now: NOW, plan: closed });
+  assert.deepEqual([e.outcome, e.filled, e.fill, e.fillAt, e.exitAt, e.r, e.partial], ['closed', true, 100, T0 + 30 * MIN, T0 + 2 * H, 1.37, false]);
+  assert.ok(e.mae <= 0 && e.mfe > 0, 'MAE / MFE from the bars fill → his exit');
+  assert.ok(!e.codes.includes('CLEAN_WIN'));
+  // a won plan keeps its own exit and R even where these bars would stop it first
+  const won = fredPlan({ status: 'won', fill: 100, fillAt: T0 + 30 * MIN, exit: 102, exitAt: T0 + 4 * H, r: 3.4, mae: -0.2, mfe: 4 });
+  const w = evaluateSetup(FRED, series({ [T0 + 3 * H]: [99.4, 100.6] }), { cfg, now: NOW, plan: won });
+  assert.deepEqual([w.outcome, w.exitAt, w.r, w.mae, w.mfe], ['tp', T0 + 4 * H, 3.4, -0.2, 4]);
+  // closed outcomes are counted in the lessons
+  assert.equal(lessons([{ id: 'x', source: 'fred', seenAt: NOW, eval: e }], { now: NOW }).night.fred.outcomes.closed, 1);
+});
+
+test('lessons: an SMC candidate linked as entered is not counted twice (its entry row counts)', () => {
+  const entry = { ...ev('smc', 'tp', ['CLEAN_WIN']), id: 'smc|X|1' };
+  const cand = { ...ev('smc', 'tp', ['CLEAN_WIN']), id: 'smc|X|L|1|2', entered: 'smc|X|1' };
+  const L = lessons([entry, cand], { now: NOW });
+  assert.equal(L.night.smc.n, 1);
+  assert.equal(L.rolling.smc.outcomes.tp, 1);
 });

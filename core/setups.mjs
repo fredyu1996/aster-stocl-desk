@@ -47,9 +47,12 @@ export function recordSetups(state, { scanners = {}, now } = {}) {
     }
   }
   // Fred: every Coming plan and Past setup. His zone is read from his marks by the evaluator (core/review.mjs), not here.
+  // A plan cancelled before any fill (marks edited / erased: a replaced draft) is not a setup; one logged earlier is dropped.
   const fred = (p, kind, at) => ({ id: p.id, source: 'fred', symbol: p.symbol, direction: p.direction, zone: null,
     entry: p.entry, stop: p.stop, target: p.target, seenAt: at ?? now, ref: { kind, id: p.id } });
-  for (const p of state.fred?.plans ?? []) add(state, fred(p, 'plan', p.createdAt));
+  const drafts = new Set((state.fred?.plans ?? []).filter(p => p.status === 'cancelled' && p.fillAt == null).map(p => p.id));
+  if (drafts.size) state.setups = state.setups.filter(x => !(x.source === 'fred' && x.ref?.kind === 'plan' && drafts.has(x.ref.id)));
+  for (const p of state.fred?.plans ?? []) if (!drafts.has(p.id)) add(state, fred(p, 'plan', p.createdAt));
   for (const p of state.fred?.past ?? []) add(state, fred(p, 'past', p.savedAt));
   return state;
 }

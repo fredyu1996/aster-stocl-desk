@@ -5,7 +5,7 @@ import { MIN } from '../core/pmr.mjs';
 import { SETUP_CAPS, SETUPS_MAX, recordSetups, recordSmc } from '../core/setups.mjs';
 import { framesFrom1m, H, M5, makeCore, smcCycle, smcSource, viewAt, SMC_ADJ, SMC_CFG } from '../core/smc.mjs';
 
-const T0 = Date.parse('2026-11-23T15:00:00Z');
+const T0 = Date.parse('2026-11-23T15:00:00Z'), H_ = 60 * MIN, DAY_ = 24 * H_;
 const A_T = T0 - 60 * MIN, POI_AT = T0 - 45 * MIN;
 const longAnchor = { type: 'FLAG', direction: 1, boundary: 99.5, target: 104, t: A_T };
 const longPoi = { type: 'FVG', lo: 99.4, hi: 99.9, knownAt: POI_AT };
@@ -190,4 +190,24 @@ test('the sandboxed SMC core reports its in-zone reads and new positions per ste
   const out = h.step(T, { NVDAUSDT: { k: v.k, h: v.h, tk: { last: v.last, pct: 1, qv: 5e6 } } }, { NVDAUSDT: { side: 'G', t0: T, px0: v.last, pct0: 1, lastTop: T, rank: 1 } }, {});
   assert.ok(Array.isArray(out.zones));
   assert.ok(Array.isArray(out.opened));
+});
+
+test('Fred: a plan cancelled without a fill (a replaced draft) is not a setup; an already-logged one is dropped with its eval', async () => {
+  const { lessons } = await import('../core/evaluate.mjs');
+  const s = freshState();
+  const plan = { id: 'a-b-c', symbol: 'CRCLUSDT', direction: -1, entry: 50.7, stop: 52, target: 48.4, createdAt: T0, status: 'pending' };
+  s.fred.plans = [plan];
+  recordSetups(s, { now: T0 + 5 * MIN });
+  assert.equal(s.setups.length, 1);
+  s.setups[0].eval = { at: T0 + DAY_, start: T0, outcome: 'sl', r: -1, codes: ['CLEAN_LOSS'], partial: false };
+  // Fred moved his marks before any fill: the plan is cancelled 'replaced' and a new one takes its place.
+  Object.assign(plan, { status: 'cancelled', reason: 'replaced', cancelledAt: T0 + H_ });
+  s.fred.plans.push({ ...plan, id: 'd-e-f', status: 'pending', createdAt: T0 + H_, cancelledAt: undefined, reason: undefined });
+  recordSetups(s, { now: T0 + H_ + 5 * MIN });
+  assert.deepEqual(s.setups.map(x => x.id), ['d-e-f']);
+  assert.equal(lessons(s.setups, { now: T0 + DAY_ }).rolling.fred.n, 0, 'the replaced draft is not in the lessons');
+  // a cancelled plan that had filled (e.g. revived by FRED_REV) stays a setup
+  s.fred.plans.push({ ...plan, id: 'g-h-i', status: 'cancelled', fillAt: T0 + 2 * H_ });
+  recordSetups(s, { now: T0 + 3 * H_ });
+  assert.deepEqual(s.setups.map(x => x.id), ['d-e-f', 'g-h-i']);
 });

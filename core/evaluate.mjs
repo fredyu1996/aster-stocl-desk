@@ -3,7 +3,7 @@
 // per-source lessons. Record only: never gates, sizes or changes a trader. The fill / stop / target walk is walkPlan's (stop
 // beats target in the same bar, no target on the fill bar). No look-ahead in the diagnosis inputs: ATR, swings and Fred's
 // marks use bars / marks known at the fill (no fill: at the setup's start); later bars only decide outcome and diagnosis.
-import { walkPlan } from './fred.mjs';
+import { isClosed, walkPlan } from './fred.mjs';
 import { MIN } from './pmr.mjs';
 import { atr1h, hours, swings } from './review.mjs';
 import { economics } from './reviewer.mjs';
@@ -53,7 +53,7 @@ function fredZone(marks, d, entry) {
   return z ? { type: z.type, lo: Math.min(z.p1, z.p2), hi: Math.max(z.p1, z.p2), tf: z.tf ?? null } : null;
 }
 
-// One setup → { at, start, filled, fillAt, fillType, fill, outcome: tp / sl / open / nofill, exitAt, r, mae, mfe (R), atr,
+// One setup → { at, start, filled, fillAt, fillType, fill, outcome: tp / sl / open / nofill / closed (Fred's manual close), exitAt, r, mae, mfe (R), atr,
 // partial, codes, notes }. partial = not final yet, re-graded next night: a stop younger than 24 h (the hunt / reversal window),
 // a no-fill without a TP touch inside the 7-day window, an open trade inside it. Throws without a start or bars after it. `plan` = Fred's plan / Past setup behind a fred setup (ref), `marks` = his marks of the symbol.
 export function evaluateSetup(setup, all = [], { cfg, marks = [], now = Date.now(), plan = null } = {}) {
@@ -72,7 +72,15 @@ export function evaluateSetup(setup, all = [], { cfg, marks = [], now = Date.now
   const hitsTp = b => d === 1 ? b.h >= target : b.l <= target;
   const p = { direction: d, entry, stop, target, riskUnit, activeAfter: start, status: 'pending', checkedTo: 0 };
   let tpFirst = null; // a TP touch before any fill ends the wait: the move happened without the setup
-  if (plan?.fillAt != null && !past) Object.assign(p, { status: 'filled', fill: plan.fill ?? entry, fillType: plan.fillType ?? 'limit', fillAt: plan.fillAt, mae: 0, mfe: 0, checkedTo: plan.fillAt - 1 });
+  const real = !past && isClosed(plan) ? plan : null;
+  if (real) {
+    // Fred's plan has a real exit (won / lost / his manual close): his own fill / exit / R are the outcome, never re-walked;
+    // only MAE / MFE (when his plan has none) and the diagnosis codes come from the bars.
+    const held = win.filter(b => b.t >= real.fillAt && b.t <= real.exitAt), u = real.riskUnit ?? riskUnit;
+    const adv = b => d * ((d === 1 ? b.l : b.h) - real.fill) / u, fav = b => d * ((d === 1 ? b.h : b.l) - real.fill) / u;
+    Object.assign(p, { status: real.status, fill: real.fill, fillType: real.fillType ?? 'limit', fillAt: real.fillAt, exit: real.exit, exitAt: real.exitAt, r: real.r,
+      mae: real.mae ?? round(held.reduce((x, b) => Math.min(x, adv(b)), 0), 4), mfe: real.mfe ?? round(held.reduce((x, b) => Math.max(x, fav(b)), 0), 4) });
+  } else if (plan?.fillAt != null && !past) Object.assign(p, { status: 'filled', fill: plan.fill ?? entry, fillType: plan.fillType ?? 'limit', fillAt: plan.fillAt, mae: 0, mfe: 0, checkedTo: plan.fillAt - 1 });
   else {
     tpFirst = win.find(hitsTp) ?? null;
     walkPlan(p, win, wcfg, tpFirst ? tpFirst.t - 1 : end);
@@ -80,7 +88,7 @@ export function evaluateSetup(setup, all = [], { cfg, marks = [], now = Date.now
   }
   if (p.status === 'filled') walkPlan(p, win, wcfg, end);
   const filled = p.fillAt != null;
-  const outcome = p.status === 'won' ? 'tp' : p.status === 'lost' ? 'sl' : filled ? 'open' : 'nofill';
+  const outcome = p.status === 'won' ? 'tp' : p.status === 'lost' ? 'sl' : p.status === 'closed' ? 'closed' : filled ? 'open' : 'nofill';
   const partial = outcome === 'sl' ? now < p.exitAt + DAY : outcome === 'nofill' ? !tpFirst && now < start + EVAL_WINDOW
     : outcome === 'open' && now < start + EVAL_WINDOW; // shortcut: an open trade after 7 d is final 'open' (no endless re-picks)
   const ref = filled ? p.fillAt : start, atr = atr1h(bars1m, ref), inAtr = x => atr ? round(x / atr, 2) : null;
@@ -145,12 +153,13 @@ export function evaluateSetup(setup, all = [], { cfg, marks = [], now = Date.now
 // Lessons per source: night = evaluations made in the last 24 h (tonight's run), rolling = setups seen in the last 30 d.
 // A partial evaluation counts only as outcomes.waiting, never in n, codes, top or points.
 export function lessons(setups = [], { now = Date.now() } = {}) {
-  const ok = setups.filter(s => s?.eval && !s.eval.error && Array.isArray(s.eval.codes));
+  // an SMC candidate linked as entered is left out: its entry row already counts
+  const ok = setups.filter(s => s?.eval && !s.eval.error && Array.isArray(s.eval.codes) && !s.entered);
   const by = list => Object.fromEntries(['pmr', 'smc', 'fred'].map(src => [src, stats(list.filter(s => s.source === src))]));
   return { at: now, night: by(ok.filter(s => s.eval.at >= now - DAY)), rolling: by(ok.filter(s => s.seenAt >= now - ROLLING)) };
 }
 function stats(all) {
-  const list = all.filter(s => !s.eval.partial), n = list.length, outcomes = { tp: 0, sl: 0, open: 0, nofill: 0, waiting: all.length - n }, codes = {};
+  const list = all.filter(s => !s.eval.partial), n = list.length, outcomes = { tp: 0, sl: 0, open: 0, nofill: 0, closed: 0, waiting: all.length - n }, codes = {};
   for (const s of list) {
     outcomes[s.eval.outcome] = (outcomes[s.eval.outcome] ?? 0) + 1;
     for (const c of s.eval.codes) codes[c] = (codes[c] ?? 0) + 1;
