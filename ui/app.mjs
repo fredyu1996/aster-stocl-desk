@@ -8,7 +8,7 @@ import { filterReport } from '../core/postmortem.mjs';
 import { closeManual, deletePast, fredCharts, fredSummary, fredSymbols, isClosed, savePast } from '../core/fred.mjs';
 import { analyzePast, applyMiss, pickPast } from '../core/miss.mjs';
 import { loadPosture } from '../core/regime.mjs';
-import { analyzeTrade, applyReview, drawStats, pickReview } from '../core/review.mjs';
+import { drawStats } from '../core/review.mjs';
 import { features, learn, ruleKey, ruleLabel } from '../core/reviewer.mjs';
 import { C, ago, drawCandles, fmt, hhmm, money, pct, tradeOverlay } from './charts.mjs';
 import { DESKS, createWorld } from './scene.mjs';
@@ -233,15 +233,12 @@ async function refresh() {
     const core = await smcCore(market.info).catch(e => { status.note = `SMC Trader: ${e.message}`; return null; });
     const store_ = st();
     // One Past setup's miss report per cycle, only where this browser will trade. Async, so it runs before update().
-    // Same for one trade review of Fred's closed plans / resolved Past setups.
     const now = Date.now(), willTrade = !store_ || status.takeover || mayTrade(state.lastCycle);
-    const ps = willTrade ? pickPast(state, now) : null, pr = willTrade ? pickReview(state, now) : null;
+    const ps = willTrade ? pickPast(state, now) : null;
     const miss = ps && await analyzePast(state, ps, { now, exInfo: market.info });
-    const rev = pr && await analyzeTrade(state, pr, { now });
     if (!store_) {
       state = withSmc(cycle(state, market, { by: 'browser' }), market, core);
       if (ps) applyMiss(state, ps.id, miss);
-      if (pr) applyReview(state, pr.id, rev);
       LS.set('asd_state', persistable(state));
       status.source = '本機 paper（呢個瀏覽器）'; status.role = 'off';
       return;
@@ -255,7 +252,6 @@ async function refresh() {
         const next = withSmc(cycle(n, market, { by: 'browser' }), market, core);
         next.lastCycle = { ...next.lastCycle, dev: sync.dev, name: sync.name };
         if (ps) applyMiss(next, ps.id, miss); // on the fresh copy: a setup deleted meanwhile is left alone
-        if (pr) applyReview(next, pr.id, rev);
         return persistable(next);
       });
       state = normalize(res.state);
