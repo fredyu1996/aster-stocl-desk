@@ -68,6 +68,15 @@ export const reviewSt = rv => rv?.error ? REVIEW_ST.error : rv ? null : REVIEW_S
 export const zoneZh = z => z && typeof z === 'object' ? `${String(z.type).toUpperCase()} ${z.tf ?? ''} · ${z.widthAtr ?? '—'} ATR 闊`
   : z === 'unknown' ? '冇標記紀錄' : '唔喺你個 zone';
 
+// Nightly setup evaluator (core/evaluate.mjs): diagnosis codes, outcomes and sources (Reviewer 每晚重點, 覆盤牆 history viewer).
+export const CODE = { EDGE_TAP_NO_FILL: '掂到 zone 邊冇入到', NEVER_RETURNED: '價冇返嚟 zone', ZONE_BROKEN: 'zone 被 1h 收穿',
+  STOP_IN_LIQUIDITY: 'SL 擺喺流動性入面', STOP_TOO_TIGHT_HUNT: 'SL 太緊俾人掃', TARGET_TOO_FAR: 'Target 太遠', CLEAN_WIN: '乾淨贏', CLEAN_LOSS: '乾淨輸' };
+export const code = c => CODE[c] ?? String(c ?? '').replaceAll('_', ' ');
+// closed = a trade without an evaluation that ended on neither TP nor SL (e.g. a time exit).
+export const EVAL_OUT = { tp: '中 TP', sl: '中 SL', open: '未完', nofill: '冇入到', waiting: '等緊', closed: '已平倉' };
+export const evalOut = o => EVAL_OUT[o] ?? String(o ?? '');
+export const SOURCE = { pmr: 'PMR', smc: 'SMC', fred: '我' };
+
 export const REC = { NEW_ENTRY_ALLOWED: '可以開新倉', REDUCE_ONLY: '只減唔加', CASH_PRIORITY: '現金優先' };
 export const rec = r => REC[r] ?? String(r ?? '—').replaceAll('_', ' ');
 export const ZONE = { Strong: '強', Healthy: '健康', Neutral: '中性', Weakening: '轉弱', Critical: '危險', 'Strong Bull': '強牛', Bull: '牛', Bear: '熊', 'Strong Bear': '強熊' };

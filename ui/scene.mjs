@@ -359,13 +359,14 @@ export function createWorld(canvas, { onPick }) {
   }
 
   // South wall: the PMR trades to review on the left (REV_COLS × 2 cards); Fred's own paper plans (core/fred.mjs) on the
-  // right as 1h charts with E / SL / TP (Fred, 2026-11-30: 覆盤牆分一個位做我嘅 paper trade 嘅 chart). Click a chart → Picks wall.
+  // right as 1h charts with E / SL / TP (Fred, 2026-11-30: 覆盤牆分一個位做我嘅 paper trade 嘅 chart). Any click opens the
+  // history viewer (ui/history.mjs) on that card / chart (Fred, 2026-12-02: 唔會彈番去心水牆).
   const REV_COLS = 3, REV_W = 1800;
   function drawReviews(view) {
     const { ctx, w, h } = REVIEW, s = view.state;
     ctx.fillStyle = '#070b16'; ctx.fillRect(0, 0, w, h);
     const reviewed = s.trades.filter(t => s.reviews[t.id]).length;
-    header(ctx, w, `覆盤牆 · 撳一單去覆盤 · 你覆咗 ${reviewed}/${s.trades.length}`, '#c084fc', 50);
+    header(ctx, w, `覆盤牆 · 撳任何位睇過往 setup 同 chart · 你覆咗 ${reviewed}/${s.trades.length}`, '#c084fc', 50);
     const trades = s.trades.slice(0, REV_COLS * 2), cw = REV_W / REV_COLS, chh = (h - 110) / 2;
     trades.forEach((t, i) => {
       const x = (i % REV_COLS) * cw + 14, y = 110 + Math.floor(i / REV_COLS) * chh + 8, cwi = cw - 28, chi = chh - 16;
@@ -387,7 +388,7 @@ export function createWorld(canvas, { onPick }) {
     const plans = fredCharts(s);
     const fx = REV_W + 20, fw = (w - fx - 14) / FRED_CHARTS;
     ctx.fillStyle = '#1e293b'; ctx.fillRect(REV_W + 2, 110, 4, h - 120);
-    ctx.fillStyle = '#c084fc'; ctx.font = `600 30px ${FONT}`; ctx.fillText('我嘅 paper trade · 1h · 撳 chart 去心水牆', fx, 100);
+    ctx.fillStyle = '#c084fc'; ctx.font = `600 30px ${FONT}`; ctx.fillText('我嘅 paper trade · 1h · 撳 chart 睇大圖', fx, 100);
     plans.forEach((p, i) => {
       const x = fx + i * fw, tx = x + 8, tw = fw - 32, past = p.kind === 'past', name = `${p.symbol.replace('USDT', '')} ${p.direction === 1 ? 'Long' : 'Short'}`;
       const m = p.miss, ok = m && !m.error, hind = ok ? m.hind : null;
@@ -423,7 +424,7 @@ export function createWorld(canvas, { onPick }) {
     if (!plans.length) { ctx.fillStyle = '#64748b'; ctx.font = `34px ${FONT}`; ctx.fillText('喺心水牆畫齊 Entry / SL / Target（N / S / T）就會喺度出現。', fx, h / 2); }
     REVIEW.t.needsUpdate = true;
     REVIEW.ids = trades.map(t => t.id);
-    REVIEW.fred = plans.map(p => p.symbol);
+    REVIEW.fred = plans.map(p => p.id);
   }
 
   function drawRules(view) {
@@ -513,11 +514,11 @@ export function createWorld(canvas, { onPick }) {
       if (px > POS.w - FEED_W - 10) return 'trader';
       return POS.cards?.[Math.floor((px - 20) / (areaW / LIVE_COLS))] ?? null;
     },
-    // Review wall click: a trade id (left), `fred:SYMBOL` for one of Fred's plan charts (right), or null.
+    // Review wall click: a trade id (left), the plan / Past setup id of one of Fred's charts (right), or null (header, gaps).
     reviewAt: uv => {
       const px = uv.x * REVIEW.w, cy = (1 - uv.y) * REVIEW.h;
       if (cy < 110) return null;
-      if (px > REV_W) { const s = REVIEW.fred?.[Math.floor((px - REV_W - 20) / ((REVIEW.w - REV_W - 34) / FRED_CHARTS))]; return s ? `fred:${s}` : null; }
+      if (px > REV_W) return REVIEW.fred?.[Math.floor((px - REV_W - 20) / ((REVIEW.w - REV_W - 34) / FRED_CHARTS))] ?? null;
       const col = Math.min(REV_COLS - 1, Math.floor(px / (REV_W / REV_COLS))), rowI = Math.floor((cy - 110) / ((REVIEW.h - 110) / 2));
       return rowI < 0 || rowI > 1 ? null : REVIEW.ids?.[rowI * REV_COLS + col] ?? null;
     },

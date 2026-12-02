@@ -14,6 +14,7 @@ import { C, ago, drawCandles, fmt, hhmm, money, pct, tradeOverlay } from './char
 import { DESKS, createWorld } from './scene.mjs';
 import * as zh from './zh.mjs';
 import { createChartWall } from './wall.mjs';
+import { createHistory } from './history.mjs';
 import { SMC_ADJ, SMC_SOURCE, smcCore, withSmc } from '../core/smc.mjs';
 
 const $ = s => document.querySelector(s);
@@ -47,7 +48,8 @@ const st = () => sync.on && sync.token ? store({ token: sync.token, repo: sync.r
 const world = createWorld($('#scene'), {
   onPick(id, uv) {
     if (id === 'board') { openWall(world.boardAt(uv)); return; }
-    if (id === 'reviews') { const t = world.reviewAt(uv); if (t?.startsWith('fred:')) { openWall(t.slice(5)); return; } open(t ? `review:${t}` : 'reviewer', 'reviews'); return; }
+    // Review wall: the history viewer on the clicked card / chart (Fred 2026-12-02: no jump to the Picks wall).
+    if (id === 'reviews') { close(); hist.show(world.reviewAt(uv)); return; }
     if (id === 'positions') { const t = world.positionsAt(uv); if (t?.startsWith('fred:')) { openWall(t.slice(5)); return; } open(t ?? 'trader', 'positions'); return; }
     const to = { positions: 'trader', rules: 'reviewer' }[id];
     open(to ?? id, to ? id : undefined);
@@ -122,6 +124,8 @@ const wall = createChartWall($('#chartwall'), {
   closeFred(sym) { const p = (state.fred?.plans ?? []).findLast(x => x.symbol === sym && x.status === 'filled'); if (p) askClose(p.id); },
   onClose() { render(); },
 });
+// 覆盤牆 history viewer (ui/history.mjs): past setups and trades with a large chart. 覆盤評分 on a PMR trade opens its review form.
+const hist = createHistory({ state: () => state, onReview: id => open(`review:${id}`, 'reviews'), onClose: () => render() });
 // 我平咗倉 (Fred, 2026-12-01: 「平倉掣可以咁做」): a native <dialog> for his close price (prefilled with the live price) and
 // minute (prefilled with now, local time) → closeManual on the fresh copy (invariant 4).
 const closeDlg = document.createElement('dialog');
@@ -186,6 +190,7 @@ function render() {
   const view = { state, scanMap, fredMap, pastBars, source: status.source, ruleLabel };
   world.update(view);
   wall.update();
+  hist.update();
   const a = state.acct;
   $('#hud').innerHTML = `
     <b>Aster Stock Desk</b>
@@ -196,7 +201,7 @@ function render() {
     ${syncChip()}
     ${status.note ? `<span class="warn">${esc(status.note)}</span>` : ''}`;
   $('#still').hidden = !world.still;
-  $('#reticle').hidden = !world.following || !!panel || !$('#help').hidden || wall.isOpen();
+  $('#reticle').hidden = !world.following || !!panel || !$('#help').hidden || wall.isOpen() || hist.isOpen();
   if (panel) renderPanel();
 }
 
@@ -509,12 +514,36 @@ function reviewer() {
     <td title="${esc(tmLine(d.plan.tm))}">${d.plan.tm ? `${TM_ZH[d.plan.tm.tag]} ${d.plan.tm.share == null ? '' : Math.round(d.plan.tm.share * 100) + '%'}` : '—'}</td><td title="${esc(newsLine(d.plan.news))}">${d.plan.news ? NEWS_ZH[d.plan.news.tag] : '—'}</td></tr>`);
   return `<h2>Reviewer 審核</h2>
     <p class="muted">Reviewer 只做評估，唔會攔單：每個 proposal 都計扣埋 taker 手續費（每邊 ${state.cfg.fee * 100}%）、離場滑價（${state.cfg.slip * 100}%）同持倉期內嘅 funding 之後嘅 net R:R（參考下限 ${state.cfg.minNetRR}）、評 A–F、記低生效規則（自動學到嘅同你批准嘅）會點判，但規則、R:R 同心水都唔會令單被拒絕，單會標「收集模式」同記低略過咗乜。照舊攔嘅硬限制：扣完成本淨回報 ≤ 0、槓桿上限、點差 ≤ ${state.cfg.maxSpreadPct}%、交易所 size 限制、持倉上限、同一隻股已有倉、你手畫嘅 chart 標記（同你最新 MSS 對頭，或者 entry 喺你反方向 FVG / OB 入面）。你有三次覆盤講同一樣嘢，會建議新規則，要你批准。</p>
+    ${lessonsBlock()}
     <h3>生效規則</h3><ul class="rules">${active || '<li class="muted">冇。淨係基本檢查。</li>'}</ul>
     ${learnHTML()}
     <h3>規則建議（嚟自你嘅覆盤）</h3><ul class="rules">${props || '<li class="muted">冇建議：證據未夠。</li>'}</ul>
     <h3>決定</h3>${table(['時間', '股票', '決定', '原因', 'Net R:R', 'Setup', '時光機', '新聞'], dec)}
     <h3>分組結果</h3>${table(['欄位', '值', 'n', '平均', '合共'], bucketStats())}
     <p class="muted">覆盤一單：行去南牆（V）撳佢張卡，或者喺 PMR Trader → 交易紀錄撳一行。</p>`;
+}
+
+// 每晚重點 (Fred, 2026-12-02: 「夜晚run 一次, 然後記低重點, 比trading agents 去學」): state.lessons from the nightly evaluator
+// (core/evaluate.mjs lessons): per source tonight and the last 30 days, top 3 diagnoses with rate and n, key points.
+const LESSON_SRC = [['pmr', 'PMR'], ['smc', 'SMC'], ['fred', '我']];
+const lessonCounts = x => `n ${x.n} · ${['tp', 'sl', 'open', 'nofill', 'waiting'].filter(o => x.outcomes?.[o]).map(o => `${zh.evalOut(o)} ${x.outcomes[o]}`).join(' · ') || '冇結果'}`;
+const lessonTop = x => (x.top ?? []).map(t => `${zh.code(t.code)} ${Math.round(t.rate * 100)}%（${t.n}/${x.n}）`).join(' · ');
+function lessonsBlock() {
+  const L = state.lessons;
+  if (!L?.night) return '<h3>每晚重點</h3><p class="muted">未有每晚分析（每晚 22:30 UTC 跑一次）。</p>';
+  const line = (label, x) => !x ? '' : `<br>${label}：${esc(lessonCounts(x))}${x.top?.length ? ` · 最常見 ${esc(lessonTop(x))}` : ''}${x.n && x.small ? ' · <span class="warn">樣本太細</span>' : ''}`;
+  return `<h3>每晚重點 · ${esc(zh.date(L.at))} ${hhmm(L.at)}</h3>${LESSON_SRC.map(([k, name]) => {
+    const n = L.night[k], r = L.rolling?.[k], pts = r?.points?.length ? r.points : n?.points ?? [];
+    return `<div class="card"><b>${name}</b>${line('今晚', n)}${line('30 日', r)}
+      ${pts.length ? `<ul class="items">${pts.map(p => `<li>${esc(p)}</li>`).join('')}</ul>` : ''}</div>`;
+  }).join('')}<p class="muted">只係記錄，唔會改 Trader；策略要改都要經 phase 2（backtest 驗證 + 你可以否決）。行去南牆（V）撳覆盤牆睇每個 setup 嘅 chart。</p>`;
+}
+// Digest: one line per source, linking to the Reviewer panel's 每晚重點.
+function lessonsDigest() {
+  const L = state.lessons;
+  if (!L?.night) return '<p class="muted">每晚重點：未有每晚分析。</p>';
+  return `<h3>每晚重點</h3>${LESSON_SRC.map(([k, name]) => { const r = L.rolling?.[k] ?? L.night[k];
+    return `<p><button data-open="reviewer" class="ghost">${name} · 30 日 ${esc(r ? lessonCounts(r) : '冇數據')}${r?.top?.[0] ? ` · 最常見 ${esc(zh.code(r.top[0].code))} ${Math.round(r.top[0].rate * 100)}%` : ''}${r?.n && r.small ? ' · 樣本太細' : ''} →</button></p>`; }).join('')}`;
 }
 
 const zoneClass = z => ['Strong', 'Healthy', 'Strong Bull', 'Bull'].includes(z) ? 'up' : ['Neutral'].includes(z) ? 'warn' : 'down';
@@ -614,6 +643,7 @@ function digestPanel(arg = '') {
   return `<h2>週報 · ${acct === 'smc' ? 'SMC Trader' : 'PMR Trader'} · ${week ? `${week} 嗰個星期` : '全部'}</h2>
     <p><button data-open="digest:pmr|" class="${acct !== 'smc' ? 'on' : ''}">PMR Trader</button> <button data-open="digest:smc|" class="${acct === 'smc' ? 'on' : ''}">SMC Trader</button></p>
     <p>${ws.slice(0, 6).map(w => `<button data-open="digest:${acct}|${w}" class="${w === week ? 'on' : ''}">${w}</button>`).join(' ')} <button data-open="digest:${acct}|all" class="${!week ? 'on' : ''}">全部</button></p>
+    ${lessonsDigest()}
     ${fredBlock()}
     ${d.trades ? `<div class="stats"><div><small>交易</small><b>${d.trades}</b></div><div><small>勝率</small><b>${Math.round(d.winRate * 100)}%</b></div>
       <div><small>期望值</small><b>${money0(d.expectancy)}</b></div><div><small>Profit factor</small><b>${d.profitFactor == null ? '冇蝕單' : d.profitFactor.toFixed(2)}</b></div>
@@ -808,6 +838,7 @@ $('#panel').addEventListener('submit', e => {
 });
 addEventListener('keydown', e => {
   if (wall.isOpen()) return wall.key(e);
+  if (hist.isOpen()) return; // its <dialog> handles Esc and its own keys
   if (e.target.closest('input,textarea,select')) { if (e.key === 'Escape') e.target.blur(); return; }
   // Esc closes what is open; with nothing open it holds the view still (and again to follow the mouse).
   if (e.key === 'Escape') {
@@ -835,7 +866,7 @@ $('#settingsBtn').addEventListener('click', () => open('settings'));
 
 addEventListener('pagehide', () => { flushMarks(); });
 
-globalThis.__desk = { world, wall, render, get state() { return state; } };
+globalThis.__desk = { world, wall, hist, render, get state() { return state; } };
 render();
 // Wall and monitor textures are canvas text: redraw once the Chinese web font has arrived.
 document.fonts?.ready.then(() => render());
