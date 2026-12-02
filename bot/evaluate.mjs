@@ -6,6 +6,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { DEFAULT_CFG } from '../core/desk.mjs';
 import { evaluateSetup, LOOKBACK, mergeEvals, pickEval, startOf } from '../core/evaluate.mjs';
+import { isClosed } from '../core/fred.mjs';
 import { store, update } from '../core/github.mjs';
 import { MIN } from '../core/pmr.mjs';
 import { analyzeTrade, applyReview, fetchRange, pickReview } from '../core/review.mjs';
@@ -33,10 +34,12 @@ export async function runEvaluations(prev, { now = Date.now(), get, log = () => 
   const evals = new Map();
   for (const { symbol, source, items } of groups.values()) {
     const starts = items.map(({ s, plan }) => startOf(s, plan)).filter(Number.isFinite);
+    // up to start + 8 d, or Fred's real exit + 24 h when his plan closed later
+    const ends = items.map(({ s, plan }) => Math.max(startOf(s, plan) + AFTER, s.ref?.kind === 'plan' && isClosed(plan) ? plan.exitAt + DAY : -Infinity)).filter(Number.isFinite);
     let bars = null, err = null;
     try {
       if (!starts.length) throw new Error('no start time');
-      bars = await fetchRange(symbol, Math.min(...starts) - LOOKBACK, Math.min(Math.max(...starts) + AFTER, now), { source, get });
+      bars = await fetchRange(symbol, Math.min(...starts) - LOOKBACK, Math.min(Math.max(...ends), now), { source, get });
       if (!bars.length) throw new Error('no bars');
     } catch (e) { err = String(e?.message ?? e); }
     for (const { s, plan } of items) {

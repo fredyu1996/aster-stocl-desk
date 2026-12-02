@@ -319,3 +319,45 @@ test('evaluator summary line: setups per source, seenAt span in days, waiting co
   const line = summary({ setups, lessons: lessons(setups, { now: NOW }) });
   assert.match(line, /^setups pmr 2 smc 1 fred 0 over 2\.0 d; lessons \(30 d\): pmr n 2 tp 1 sl 1 .* waiting 0 .*\| smc n 0 .* waiting 1/);
 });
+
+// Flat 100.5–101 bars from T0 − 4 d to `to`, overrides { openTime: [l, h] }.
+const longSeries = (to, over = {}) => { const out = [];
+  for (let t = T0 - 4 * DAY; t < to; t += MIN) out.push(over[t] ? bar(t, ...over[t]) : bar(t, 100.5, 101));
+  return out; };
+
+test("pickEval: a Fred setup graded open while his plan ran is re-picked once the plan closes, then graded with his real exit / R", () => {
+  const filled = fredPlan({ status: 'filled', fill: 100, fillAt: T0 + 30 * MIN });
+  const open = evaluateSetup(FRED, longSeries(T0 + 10 * DAY), { cfg, now: T0 + 10 * DAY, plan: filled });
+  assert.deepEqual([open.outcome, open.partial], ['open', false], 'past the 7-day window: final open');
+  const st = { setups: [{ ...FRED, eval: open }], fred: { plans: [filled] } };
+  assert.equal(pickEval(st, T0 + 11 * DAY).length, 0, 'still running: not re-picked');
+  Object.assign(filled, { status: 'lost', exit: 99.45, exitAt: T0 + 12 * DAY, r: -1.05 });
+  assert.equal(pickEval(st, T0 + 14 * DAY).length, 1, 'his plan closed: re-picked');
+  const e = evaluateSetup(FRED, longSeries(T0 + 14 * DAY), { cfg, now: T0 + 14 * DAY, plan: filled });
+  assert.deepEqual([e.outcome, e.exitAt, e.r, e.partial], ['sl', T0 + 12 * DAY, -1.05, false]);
+  st.setups[0].eval = e;
+  assert.equal(pickEval(st, T0 + 15 * DAY).length, 0, 'graded with his exit: not picked again');
+});
+
+test("a Fred exit past the 7-day window: MAE / MFE up to his exit; no stop codes without bars to exit + 24 h", () => {
+  const lost = fredPlan({ status: 'lost', fill: 100, fillAt: T0 + 30 * MIN, exit: 99.45, exitAt: T0 + 9 * DAY, r: -1.05, mae: null, mfe: null });
+  const dip = { [T0 + 8 * DAY + 12 * H]: [99.6, 100.6] }; // after the 7-day window, before his exit
+  const full = evaluateSetup(FRED, longSeries(T0 + 11 * DAY, dip), { cfg, now: T0 + 20 * DAY, plan: lost });
+  assert.equal(full.mae, Math.round((99.6 - 100) / 0.58 * 1e4) / 1e4, 'the dip on day 8.5 counts');
+  assert.deepEqual(full.codes, ['CLEAN_LOSS']);
+  // bars only to start + 8 d (the old fetch): no stop codes, final, a note says why
+  const short = evaluateSetup(FRED, longSeries(T0 + 8 * DAY), { cfg, now: T0 + 20 * DAY, plan: lost });
+  assert.deepEqual([short.outcome, short.r, short.codes, short.partial], ['sl', -1.05, [], false]);
+  assert.match(short.notes.at(-1), /K 線/);
+  // exit + 24 h not reached yet: partial
+  assert.equal(evaluateSetup(FRED, longSeries(T0 + 9 * DAY + H), { cfg, now: T0 + 9 * DAY + H, plan: lost }).partial, true);
+});
+
+test("runEvaluations fetches up to Fred's real exit + 24 h when his plan closed after the 8-day span", async () => {
+  const reqs = [], plan = fredPlan({ status: 'lost', fill: 100, fillAt: T0 + 30 * MIN, exit: 99.45, exitAt: T0 + 9 * DAY, r: -1.05 });
+  const st = { cfg: {}, setups: [{ ...FRED }], fred: { plans: [plan], past: [] } };
+  const { evals } = await runEvaluations(st, { now: T0 + 20 * DAY, get: klines(reqs) });
+  const e = evals.get(FRED.id);
+  assert.equal(e.exitAt, T0 + 9 * DAY);
+  assert.deepEqual(e.codes, ['TARGET_TOO_FAR'], 'the setup fetch reached exit + 24 h, so the stop is diagnosed (the TP spike at T0 + 5 h)');
+});

@@ -61,7 +61,9 @@ export function evaluateSetup(setup, all = [], { cfg, marks = [], now = Date.now
   const start = startOf(setup, plan);
   if (!Number.isFinite(start)) throw new Error('no start time');
   const bars1m = all.filter(b => b.t > start - LOOKBACK && b.t <= now); // same result whatever the caller fetched
-  const end = Math.min(start + EVAL_WINDOW, now), risk = Math.abs(entry - stop);
+  // Fred's plan with a real exit: walked bars end at his exit, whenever it came (not at the 7-day window).
+  const real = !past && isClosed(plan) ? plan : null;
+  const end = Math.min(real ? real.exitAt : start + EVAL_WINDOW, now), risk = Math.abs(entry - stop);
   const zone = setup.zone ?? (fred ? fredZone(known(marks, start, past), d, entry) : null);
   const near = zone && (d === 1 ? zone.hi : zone.lo), far = zone && (d === 1 ? zone.lo : zone.hi);
   const riskUnit = plan?.riskUnit ?? economics({ entry, stop, target, direction: d }, cfg).riskUnit;
@@ -72,7 +74,6 @@ export function evaluateSetup(setup, all = [], { cfg, marks = [], now = Date.now
   const hitsTp = b => d === 1 ? b.h >= target : b.l <= target;
   const p = { direction: d, entry, stop, target, riskUnit, activeAfter: start, status: 'pending', checkedTo: 0 };
   let tpFirst = null; // a TP touch before any fill ends the wait: the move happened without the setup
-  const real = !past && isClosed(plan) ? plan : null;
   if (real) {
     // Fred's plan has a real exit (won / lost / his manual close): his own fill / exit / R are the outcome, never re-walked;
     // only MAE / MFE (when his plan has none) and the diagnosis codes come from the bars.
@@ -93,6 +94,9 @@ export function evaluateSetup(setup, all = [], { cfg, marks = [], now = Date.now
     : outcome === 'open' && now < start + EVAL_WINDOW; // shortcut: an open trade after 7 d is final 'open' (no endless re-picks)
   const ref = filled ? p.fillAt : start, atr = atr1h(bars1m, ref), inAtr = x => atr ? round(x / atr, 2) : null;
   const codes = [], notes = [], add = (c, n) => { codes.push(c); notes.push(n); };
+  // Bars that stop short of his exit (+ 24 h after a stop) give no diagnosis: never a CLEAN_LOSS without them.
+  const need = real && Math.min(real.exitAt + (outcome === 'sl' ? DAY : 0), now), lastT = bars1m.at(-1)?.t ?? -Infinity;
+  const gap = real && lastT < need - 5 * MIN;
   let deepHunt = null;
 
   // No fill: did price come back to the zone's near edge (no zone: the entry) before TP / the window's end?
@@ -146,6 +150,7 @@ export function evaluateSetup(setup, all = [], { cfg, marks = [], now = Date.now
   if (outcome === 'tp') add('CLEAN_WIN', `乾淨贏 ${round(p.r, 2)}R，最多逆向 ${round(p.mae, 2)}R`);
   if (outcome === 'sl' && !partial && !codes.some(c => ['STOP_IN_LIQUIDITY', 'STOP_TOO_TIGHT_HUNT', 'TARGET_TOO_FAR'].includes(c)))
     add('CLEAN_LOSS', deepHunt ?? `乾淨輸 ${round(p.r, 2)}R：打 SL 之後 24 粒鐘冇掃完反彈去 TP`);
+  if (gap) { codes.length = 0; notes.length = 0; notes.push('K 線未去到你平倉（後 24 粒鐘），冇診斷'); }
   return { at: now, start, filled, fillAt: p.fillAt ?? null, fillType: p.fillType ?? null, fill: p.fill ?? null, outcome,
     exitAt: p.exitAt ?? null, r: p.r ?? null, mae: p.mae ?? null, mfe: p.mfe ?? null, atr, partial, codes, notes };
 }
@@ -174,8 +179,13 @@ function stats(all) {
 
 // Setups to (re)evaluate: never evaluated; partial (whatever its age: it turns final once its window has passed); failed
 // while seen < 7 d ago.
-export const pickEval = (state, now) => (state?.setups ?? []).filter(s => !s.eval || s.eval.partial
-  || (s.eval.error && now - s.seenAt < EVAL_WINDOW));
+// A Fred setup whose plan has closed since its evaluation (another exit, or graded open / nofill) is re-picked for his real exit.
+export function pickEval(state, now) {
+  const plans = new Map((state?.fred?.plans ?? []).map(p => [p.id, p]));
+  const moved = s => { const p = s.source === 'fred' && s.ref?.kind === 'plan' ? plans.get(s.ref.id) : null;
+    return isClosed(p) && !s.eval.error && (s.eval.exitAt !== p.exitAt || ['open', 'nofill'].includes(s.eval.outcome)); };
+  return (state?.setups ?? []).filter(s => !s.eval || s.eval.partial || (s.eval.error && now - s.seenAt < EVAL_WINDOW) || moved(s));
+}
 
 // On the fresh copy: evaluations by id (an error never replaces a good one; setups gone meanwhile are skipped), then lessons.
 export function mergeEvals(state, evals, now) {
