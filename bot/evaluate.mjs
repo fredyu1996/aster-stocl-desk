@@ -68,11 +68,14 @@ export async function runEvaluations(prev, { now = Date.now(), get, log = () => 
   };
 }
 
-// One line: counts by outcome and the top code per source (rolling 30 d).
-function summary(state) {
-  const L = state.lessons, src = ['pmr', 'smc', 'fred'].map(k => { const r = L.rolling[k];
-    return `${k} n ${r.n} tp ${r.outcomes.tp} sl ${r.outcomes.sl} open ${r.outcomes.open} nofill ${r.outcomes.nofill}${r.top[0] ? ` top ${r.top[0].code} ${r.top[0].n}` : ''}`; });
-  return `lessons (30 d): ${src.join(' | ')}`;
+// One line: setups logged per source and the seenAt span they cover, then counts by outcome (incl. waiting = partial) and
+// the top code per source (rolling 30 d).
+export function summary(state) {
+  const S = state.setups ?? [], seen = S.map(s => s.seenAt).filter(Number.isFinite);
+  const span = seen.length ? ((Math.max(...seen) - Math.min(...seen)) / DAY).toFixed(1) : '0';
+  const L = state.lessons, src = ['pmr', 'smc', 'fred'].map(k => { const r = L.rolling[k], o = r.outcomes;
+    return `${k} n ${r.n} tp ${o.tp} sl ${o.sl} open ${o.open} nofill ${o.nofill} closed ${o.closed ?? 0} waiting ${o.waiting}${r.top[0] ? ` top ${r.top[0].code} ${r.top[0].n}` : ''}`; });
+  return `setups ${['pmr', 'smc', 'fred'].map(k => `${k} ${S.filter(s => s.source === k).length}`).join(' ')} over ${span} d; lessons (30 d): ${src.join(' | ')}`;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {

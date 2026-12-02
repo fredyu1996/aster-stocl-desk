@@ -311,3 +311,11 @@ test('lessons: an SMC candidate linked as entered is not counted twice (its entr
   assert.equal(L.night.smc.n, 1);
   assert.equal(L.rolling.smc.outcomes.tp, 1);
 });
+
+test('evaluator summary line: setups per source, seenAt span in days, waiting count', async () => {
+  const { summary } = await import('../bot/evaluate.mjs');
+  const setups = [ev('pmr', 'tp', ['CLEAN_WIN'], NOW, NOW - 3 * DAY), ev('pmr', 'sl', [], NOW, NOW - DAY),
+    { ...ev('smc', 'sl', []), eval: { at: NOW, outcome: 'sl', codes: [], partial: true } }];
+  const line = summary({ setups, lessons: lessons(setups, { now: NOW }) });
+  assert.match(line, /^setups pmr 2 smc 1 fred 0 over 2\.0 d; lessons \(30 d\): pmr n 2 tp 1 sl 1 .* waiting 0 .*\| smc n 0 .* waiting 1/);
+});
