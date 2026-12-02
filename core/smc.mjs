@@ -58,11 +58,14 @@ export async function makeCore(src, exInfo) {
       smTick();
       // Setup log (core/setups.mjs): SM.lastScan keeps only kind / rr per candidate, but the core's own reads (S.smC, set by
       // smTick) carry each in-zone candidate's zone, stop and target; positions opened at T are the entries.
-      const zones = [], opened = [];
-      for (const [s, r] of S.smC) if (r && r.stage === 'inzone' && r.zone) { const tk = S.tk.get(s);
-        zones.push({s, side: r.dir, tf: r.tf || '15m', kind: r.zone.kind, lo: r.zone.lo, hi: r.zone.hi, entry: tk ? tk.last : null, stop: r.stop, target: r.target}); }
-      for (const [s, p] of Object.entries(SM.pos)) if (p.t === T)
-        opened.push({s, side: p.side, tf: p.tf, kind: p.zoneKind, lo: p.zone && p.zone.lo, hi: p.zone && p.zone.hi, entry: p.entry, stop: p.stop0, target: p.target, t: p.t});
+      // A read that throws (a core shape change) leaves both lists empty: the setup log never aborts a step.
+      let zones = [], opened = [];
+      try {
+        for (const [s, r] of S.smC) if (r && r.stage === 'inzone' && r.zone) { const tk = S.tk.get(s);
+          zones.push({s, side: r.dir, tf: r.tf || '15m', kind: r.zone.kind, lo: r.zone.lo, hi: r.zone.hi, entry: tk ? tk.last : null, stop: r.stop, target: r.target}); }
+        for (const [s, p] of Object.entries(SM.pos)) if (p.t === T)
+          opened.push({s, side: p.side, tf: p.tf, kind: p.zoneKind, lo: p.zone && p.zone.lo, hi: p.zone && p.zone.hi, entry: p.entry, stop: p.stop0, target: p.target, t: p.t});
+      } catch (e) { zones = []; opened = []; }
       const out = {closed: SM.log.splice(0), scan: SM.lastScan, zones, opened};
       CLOCK_OVR = 0; return out; };
     H.positions = () => Object.keys(SM.pos);
