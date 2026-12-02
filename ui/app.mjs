@@ -577,10 +577,10 @@ function drawBlock() {
     .sort((a, b) => b.exitAt - a.exitAt);
   if (!items.length) return '';
   const num = (v, unit = '') => v == null ? '—' : `${v}${unit}`;
-  const rows = items.slice(0, 12).map(({ p, exitAt, res }) => { const rv = p.review, wait = zh.reviewSt(rv, exitAt);
+  const rows = items.slice(0, 12).map(({ p, res }) => { const rv = p.review, wait = zh.reviewSt(rv);
     return `<tr><td>${esc(p.symbol.replace('USDT', ''))} ${zh.side(p.direction)}</td><td>${esc(res)}</td>
     ${wait ? `<td colspan="5" class="muted">${esc(wait)}</td>` : `<td>${esc(zh.zoneZh(rv.zone))}</td><td>${esc(num(rv.sl?.atr))}</td><td>${esc(num(rv.tp?.r, 'R'))}</td>
-    <td>${esc(num(rv.tp?.mfePct, '%'))}</td><td>${esc((rv.verdicts ?? []).join('；') || '—')}</td>`}</tr>`; });
+    <td>${esc(num(rv.tp?.mfePct, '%'))}</td><td>${rv.partial ? `${esc(zh.REVIEW_PARTIAL)}：` : ''}${esc((rv.verdicts ?? []).join('；') || '—')}</td>`}</tr>`; });
   const S = drawStats(items.map(x => x.p)), pc = v => v == null ? '—' : `${Math.round(v * 100)}%`;
   const side = (label, o) => `${label} ${o.n}：SL ${num(o.slAtr)} ATR · Target ${num(o.tpR, 'R')} · zone 闊 ${num(o.zoneWidthAtr)} ATR · 入 zone ${num(o.depthPct, '%')}`;
   const grp = g => Object.entries(g).map(([k, v]) => `${esc(k)} ${v.n} 單 勝率 ${pc(v.winRate)}`).join(' · ') || '—';

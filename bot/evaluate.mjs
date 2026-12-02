@@ -47,7 +47,8 @@ export async function runEvaluations(prev, { now = Date.now(), get, log = () => 
       } catch (e) { evals.set(s.id, { at: now, error: String(e?.message ?? e) }); }
     }
   }
-  // Fred's trade reviews: every closed plan / resolved Past setup 24 h after its exit (pickReview), one after another.
+  // Fred's trade reviews: every new closed plan / resolved Past setup (partial before exit + 24 h) and last night's partial
+  // ones (pickReview), one after another; an item reviewed or failed in this run is not picked again in it.
   const reviews = [];
   for (let it, i = 0; i < REVIEWS_MAX && (it = pickReview(state, now)); i++) {
     const rv = await analyzeTrade(state, it, { now, get });

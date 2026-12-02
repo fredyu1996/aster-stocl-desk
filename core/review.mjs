@@ -146,7 +146,8 @@ export function reviewTrade(item, { bars1m = [] } = {}) {
 // hunted or reverse; huntedRate counts only a tight SL); winRate per zone type / tf over items with a zone ('unknown' = no
 // snapshot, left out of zone / tf stats but kept in SL / target stats).
 export function drawStats(items = []) {
-  const ok = items.filter(i => i?.review && !i.review.error && outcome(i)), coming = ok.filter(i => i.kind !== 'past');
+  // a partial review (before exit + 24 h) is not final yet: left out
+  const ok = items.filter(i => i?.review && !i.review.error && !i.review.partial && outcome(i)), coming = ok.filter(i => i.kind !== 'past');
   return { n: ok.length, coming: kindStats(coming), past: kindStats(ok.filter(i => i.kind === 'past')) };
 }
 function kindStats(items) {
@@ -170,12 +171,14 @@ function kindStats(items) {
 
 const RETRY = 30 * MIN, FETCH_CHUNK = 7 * 24 * H; // one fetchBars call reads at most 8 × 1500 min: 7 d fits
 // The next item to review (the nightly evaluator loops until none), from closed plans (won / lost / manual 'closed') and resolved Past setups (事後 target / stop), oldest exit
-// first: one with no review once exit + 24 h has passed (the stop-hunt window is final), else a failed one (review.error)
-// 30 min after its last run. A good review is final: never re-run.
+// first: one with no review (no wait: Fred 2026-12-02), then a partial one (reviewed before exit + 24 h, the stop-hunt
+// window) from an earlier run, then a failed one (review.error) 30 min after its last run. A final review is never re-run.
 export function pickReview(state, now) {
   const items = [...(state.fred?.plans ?? []), ...(state.fred?.past ?? [])]
     .filter(i => outcome(i) && times(i).exitT != null).sort((a, b) => times(a).exitT - times(b).exitT);
-  return items.find(i => !i.review && now >= times(i).exitT + HUNT_MS) ?? items.find(i => i.review?.error && now - i.review.at >= RETRY) ?? null;
+  const done = items.filter(i => times(i).exitT <= now), last = r => Math.max(r.at, r.refreshFailedAt ?? -Infinity);
+  return done.find(i => !i.review) ?? done.find(i => i.review.partial && !i.review.error && last(i.review) < now)
+    ?? done.find(i => i.review?.error && now - i.review.at >= RETRY) ?? null;
 }
 
 // 1m bars (t = close time) closing in (from, to], fetched in 7-day chunks one after another (Aster answers 429 to bursts).
@@ -197,7 +200,7 @@ export async function analyzeTrade(state, item, { now, get } = {}) {
     const bars1m = await fetchRange(item.symbol, fillT - 4 * 24 * H, Math.min(exitT + HUNT_MS, now), { source, get });
     // an empty (pre-listing / outage) window would give a believable wrong review: an error, retried in 30 min
     if (!bars1m.length) throw new Error('no bars');
-    return { at: now, ...reviewTrade(item, { bars1m, cfg: state.cfg }) };
+    return { at: now, ...reviewTrade(item, { bars1m, cfg: state.cfg }), partial: now < exitT + HUNT_MS };
   } catch (e) { return { at: now, error: String(e?.message ?? e) }; }
 }
 

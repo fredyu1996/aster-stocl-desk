@@ -103,7 +103,9 @@ test('STOP_TOO_TIGHT_HUNT: stopped, ≤ 1 ATR past the stop, then TP within 24 h
   assert.deepEqual(e.codes, ['STOP_TOO_TIGHT_HUNT']);
   assert.match(e.notes[0], /SL 太緊/);
   // a deep run (2.2 ATR past the stop) before TP is not a tight stop
-  assert.deepEqual(both({ [T0 + H]: [99.95, 100.6], [T0 + 3 * H]: [98.4, 100.6], [T0 + 6 * H]: [100.6, 102.1] }).codes, ['CLEAN_LOSS']);
+  const deep = both({ [T0 + H]: [99.95, 100.6], [T0 + 3 * H]: [98.4, 100.6], [T0 + 6 * H]: [100.6, 102.1] });
+  assert.deepEqual(deep.codes, ['CLEAN_LOSS']);
+  assert.match(deep.notes[0], /行過 SL 2\.\d+ ATR 先去 TP → 唔係 SL 太緊，係方向 \/ timing/);
 });
 
 test('TARGET_TOO_FAR: ≥ 80 % of the TP distance, then stopped or back below the entry', () => {
@@ -169,6 +171,45 @@ test('fill: Fred\'s 0.1 % near-entry market rule; his own plan fill reused; his 
   assert.equal(evaluateSetup(past, series({ [T0 + H]: [99.95, 100.6] }), { cfg, now: NOW, plan: { ...fredPlan(), id: 'past-1', miss: { T: T0 } } }).filled, true);
 });
 
+test('partial: a stop graded before exit + 24 h is re-graded next night (no frozen CLEAN_LOSS)', () => {
+  const over = { [T0 + H]: [99.95, 100.6], [T0 + 3 * H]: [99.4, 100.6], [T0 + 6 * H]: [100.6, 102.1] };
+  const early = evaluateSetup(LONG, series(over), { cfg, now: T0 + 4 * H });
+  assert.deepEqual([early.outcome, early.partial, early.codes], ['sl', true, []]);
+  const st = { setups: [{ ...LONG, eval: early }] };
+  assert.equal(pickEval(st, NOW).length, 1, 're-picked');
+  const later = evaluateSetup(LONG, series(over), { cfg, now: NOW });
+  assert.deepEqual([later.partial, later.codes], [false, ['STOP_TOO_TIGHT_HUNT']]);
+});
+
+test('partial: no NEVER_RETURNED while a no-fill is young and has no TP; final after 7 d; open is partial inside the window', () => {
+  const young = evaluateSetup(LONG, series(), { cfg, now: NOW });
+  assert.deepEqual([young.outcome, young.partial, young.codes], ['nofill', true, []]);
+  const old = evaluateSetup(LONG, series(), { cfg, now: T0 + 8 * DAY });
+  assert.deepEqual([old.partial, old.codes], [false, ['NEVER_RETURNED']]);
+  assert.equal(evaluateSetup(LONG, series({ [T0 + H]: [99.95, 100.6] }), { cfg, now: NOW }).partial, true);
+});
+
+test('no bars after the start / no start: an error, not a believable no-fill', () => {
+  assert.throws(() => evaluateSetup(LONG, [], { cfg, now: NOW }), /no bars/);
+  assert.throws(() => evaluateSetup(LONG, series().filter(b => b.t < T0), { cfg, now: NOW }), /no bars/);
+  assert.throws(() => evaluateSetup({ ...LONG, poiAt: undefined, seenAt: undefined }, series(), { cfg, now: NOW }), /no start/);
+});
+
+test('one 1m bar touching both the entry and TP: no fill, no NEVER_RETURNED, an ambiguity note', () => {
+  const e = both({ [T0 + 2 * H]: [99.9, 102.2] });
+  assert.deepEqual([e.outcome, e.partial, e.codes], ['nofill', false, []]);
+  assert.equal(e.notes[0], '同一支 1m bar 掂晒 entry 同 TP，分唔到先後');
+});
+
+test('ZONE_BROKEN only on a stop; TARGET_TOO_FAR MFE from bars after the fill bar', () => {
+  // filled, a 1h close under the far edge (99.6) without the stop (99.5): open, no ZONE_BROKEN
+  const open = both(hour({ [T0 + H]: [99.95, 100.6] }, T0 + 2 * H, 99.52, 100.5, 99.55));
+  assert.equal(open.outcome, 'open');
+  assert.ok(!open.codes.includes('ZONE_BROKEN'));
+  // 85 % reached only on the fill bar itself (order unknown) → not TARGET_TOO_FAR
+  assert.deepEqual(both({ [T0 + H]: [99.95, 101.7], [T0 + 3 * H]: [99.4, 100.6] }).codes, ['CLEAN_LOSS']);
+});
+
 test('window: at most 7 d after the start and never past now; open / nofill until then', () => {
   const e = evaluateSetup(LONG, series({ [T0 + H]: [99.95, 100.6] }), { cfg, now: T0 + 2 * H });
   assert.equal(e.outcome, 'open');
@@ -186,13 +227,14 @@ test('lessons: per source counts, top 3 codes with rate and n, small under 10, C
     ev('pmr', 'nofill', ['NEVER_RETURNED'], NOW - 3 * DAY, NOW - 5 * DAY), // rolling only (evaluated 3 d ago)
     ev('pmr', 'tp', ['CLEAN_WIN'], NOW - 40 * DAY, NOW - 40 * DAY), // older than 30 d: neither
     ev('smc', 'sl', ['CLEAN_LOSS']),
+    { ...ev('pmr', 'sl', ['STOP_TOO_TIGHT_HUNT']), eval: { at: NOW, outcome: 'sl', codes: ['STOP_TOO_TIGHT_HUNT'], partial: true } }, // waiting: outcomes only
     { id: 'err', source: 'fred', seenAt: NOW, eval: { at: NOW, error: 'no bars' } }, // errors ignored
   ];
   const L = lessons(setups, { now: NOW });
   assert.equal(L.at, NOW);
   const p = L.night.pmr;
   assert.equal(p.n, 11);
-  assert.deepEqual(p.outcomes, { tp: 2, sl: 4, open: 0, nofill: 5 });
+  assert.deepEqual(p.outcomes, { tp: 2, sl: 4, open: 0, nofill: 5, waiting: 1 });
   assert.deepEqual(p.top, [{ code: 'EDGE_TAP_NO_FILL', n: 5, rate: 0.455 }, { code: 'STOP_IN_LIQUIDITY', n: 3, rate: 0.273 }, { code: 'CLEAN_WIN', n: 2, rate: 0.182 }]);
   assert.equal(p.small, false);
   assert.equal(p.points.length, 3);
@@ -204,19 +246,20 @@ test('lessons: per source counts, top 3 codes with rate and n, small under 10, C
   assert.deepEqual([L.night.fred.n, L.night.fred.points], [0, []]);
 });
 
-test('pickEval: new, errors, and open / nofill under 7 d; mergeEvals onto a fresh copy keeps other writers\' setups', () => {
+test('pickEval: new, partial, errors under 7 d; mergeEvals onto a fresh copy keeps other writers\' setups', () => {
   const st = { setups: [
     { id: 'new', seenAt: NOW - 20 * DAY },
-    { id: 'open', seenAt: NOW - 6 * DAY, eval: { at: 1, outcome: 'open', codes: [] } },
+    { id: 'open', seenAt: NOW - 6 * DAY, eval: { at: 1, outcome: 'open', codes: [], partial: true } },
     { id: 'old-open', seenAt: NOW - 8 * DAY, eval: { at: 1, outcome: 'nofill', codes: [] } },
     { id: 'done', seenAt: NOW - DAY, eval: { at: 1, outcome: 'tp', codes: ['CLEAN_WIN'] } },
-    { id: 'err', seenAt: NOW - DAY, eval: { at: 1, error: 'HTTP 429' } }] };
-  assert.deepEqual(pickEval(st, NOW).map(s => s.id), ['new', 'open', 'err']);
+    { id: 'err', seenAt: NOW - DAY, eval: { at: 1, error: 'HTTP 429' } },
+    { id: 'late-stop', seenAt: NOW - 9 * DAY, eval: { at: 1, outcome: 'sl', codes: [], partial: true } }] };
+  assert.deepEqual(pickEval(st, NOW).map(s => s.id), ['new', 'open', 'err', 'late-stop'], 'a partial is re-picked whatever its age');
   const fresh = structuredClone(st);
   fresh.setups.push({ id: 'other-writer', seenAt: NOW });
   const good = { at: NOW, outcome: 'tp', codes: ['CLEAN_WIN'] };
   mergeEvals(fresh, new Map([['new', good], ['done', { at: NOW, error: 'HTTP 429' }], ['gone', good]]), NOW);
-  assert.deepEqual(fresh.setups.map(s => s.id), ['new', 'open', 'old-open', 'done', 'err', 'other-writer']);
+  assert.deepEqual(fresh.setups.map(s => s.id), ['new', 'open', 'old-open', 'done', 'err', 'late-stop', 'other-writer']);
   assert.deepEqual(fresh.setups[0].eval, good);
   assert.equal(fresh.setups[3].eval.outcome, 'tp', 'an error never replaces a good evaluation');
   assert.ok(fresh.lessons.rolling);

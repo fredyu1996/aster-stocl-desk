@@ -54,10 +54,13 @@ function fredZone(marks, d, entry) {
 }
 
 // One setup → { at, start, filled, fillAt, fillType, fill, outcome: tp / sl / open / nofill, exitAt, r, mae, mfe (R), atr,
-// codes, notes }. `plan` = Fred's plan / Past setup behind a fred setup (ref), `marks` = his marks of the symbol.
+// partial, codes, notes }. partial = not final yet, re-graded next night: a stop younger than 24 h (the hunt / reversal window),
+// a no-fill without a TP touch inside the 7-day window, an open trade inside it. Throws without a start or bars after it. `plan` = Fred's plan / Past setup behind a fred setup (ref), `marks` = his marks of the symbol.
 export function evaluateSetup(setup, all = [], { cfg, marks = [], now = Date.now(), plan = null } = {}) {
   const d = setup.direction, { entry, stop, target } = setup, fred = setup.source === 'fred', past = setup.ref?.kind === 'past';
-  const start = startOf(setup, plan), bars1m = all.filter(b => b.t > start - LOOKBACK); // same result whatever the caller fetched
+  const start = startOf(setup, plan);
+  if (!Number.isFinite(start)) throw new Error('no start time');
+  const bars1m = all.filter(b => b.t > start - LOOKBACK && b.t <= now); // same result whatever the caller fetched
   const end = Math.min(start + EVAL_WINDOW, now), risk = Math.abs(entry - stop);
   const zone = setup.zone ?? (fred ? fredZone(known(marks, start, past), d, entry) : null);
   const near = zone && (d === 1 ? zone.hi : zone.lo), far = zone && (d === 1 ? zone.lo : zone.hi);
@@ -65,6 +68,7 @@ export function evaluateSetup(setup, all = [], { cfg, marks = [], now = Date.now
   // PMR / SMC: limit at the entry only; Fred: his near-entry market rule (cfg.fredTolPct).
   const wcfg = { ...cfg, fredTolPct: fred ? cfg.fredTolPct : 0 };
   const win = bars1m.filter(b => b.t - MIN >= start && b.t <= end);
+  if (!win.length) throw new Error('no bars'); // an empty window would read as a believable no-fill
   const hitsTp = b => d === 1 ? b.h >= target : b.l <= target;
   const p = { direction: d, entry, stop, target, riskUnit, activeAfter: start, status: 'pending', checkedTo: 0 };
   let tpFirst = null; // a TP touch before any fill ends the wait: the move happened without the setup
@@ -77,11 +81,17 @@ export function evaluateSetup(setup, all = [], { cfg, marks = [], now = Date.now
   if (p.status === 'filled') walkPlan(p, win, wcfg, end);
   const filled = p.fillAt != null;
   const outcome = p.status === 'won' ? 'tp' : p.status === 'lost' ? 'sl' : filled ? 'open' : 'nofill';
+  const partial = outcome === 'sl' ? now < p.exitAt + DAY : outcome === 'nofill' ? !tpFirst && now < start + EVAL_WINDOW
+    : outcome === 'open' && now < start + EVAL_WINDOW; // shortcut: an open trade after 7 d is final 'open' (no endless re-picks)
   const ref = filled ? p.fillAt : start, atr = atr1h(bars1m, ref), inAtr = x => atr ? round(x / atr, 2) : null;
   const codes = [], notes = [], add = (c, n) => { codes.push(c); notes.push(n); };
+  let deepHunt = null;
 
   // No fill: did price come back to the zone's near edge (no zone: the entry) before TP / the window's end?
-  if (!filled) {
+  // One 1m bar touching both the entry and TP: the order inside it is unknown.
+  const both_ = tpFirst && (d === 1 ? tpFirst.l <= entry : tpFirst.h >= entry);
+  if (both_) notes.push('同一支 1m bar 掂晒 entry 同 TP，分唔到先後');
+  else if (!filled && !partial) {
     const before = win.filter(b => b.t < (tpFirst?.t ?? Infinity));
     const deepest = before.length ? (d === 1 ? lowest(before) : highest(before)) : null, level = near ?? entry;
     const gap = deepest == null ? null : round(Math.abs(deepest - entry) / entry * 100, 2);
@@ -89,11 +99,9 @@ export function evaluateSetup(setup, all = [], { cfg, marks = [], now = Date.now
       add('NEVER_RETURNED', `冇返到${zone ? ` zone 邊 ${px(near)}` : `入場位 ${px(entry)}`}，最近 ${px(deepest)}（差入場 ${gap ?? '?'}%）${tpFirst ? '，之後去咗 TP' : ''}`);
     else if (zone && tpFirst) add('EDGE_TAP_NO_FILL', `掂到 zone 邊 ${px(deepest)}，差入場 ${gap.toFixed(2)}%，冇入到就去咗 TP`);
   }
-  // A 1h close through the far edge after the start, up to the stop's hour (a real break, not a wick), else the exit /
-  // TP touch / window end.
-  if (zone) {
-    const upTo = outcome === 'sl' ? p.exitAt + H : p.exitAt ?? tpFirst?.t ?? end;
-    const broke = hours(bars1m, upTo).find(h => h.t > start && d * (far - h.c) > 0);
+  // Stopped with a 1h close through the far edge after the start, up to the stop's hour: a real break, not a wick.
+  if (zone && outcome === 'sl') {
+    const broke = hours(bars1m, p.exitAt + H).find(h => h.t > start && d * (far - h.c) > 0);
     if (broke) add('ZONE_BROKEN', `1h 收穿 zone 邊 ${px(far)}（收 ${px(broke.c)}）→ zone 失效`);
   }
   if (outcome === 'sl') {
@@ -115,31 +123,34 @@ export function evaluateSetup(setup, all = [], { cfg, marks = [], now = Date.now
     const past_ = hunt && atr ? d * (stop - (d === 1 ? lowest(between) : highest(between))) / atr : null;
     if (past_ != null && past_ <= HUNT_ATR)
       add('STOP_TOO_TIGHT_HUNT', `打咗 SL 之後 ${hh(p.exitAt, hunt.t)} 粒鐘去到 TP，中間只行過 SL ${round(Math.max(0, past_), 2)} ATR → SL 太緊`);
+    else if (past_ != null) deepHunt = `打 SL 之後行過 SL ${round(past_, 2)} ATR 先去 TP → 唔係 SL 太緊，係方向 / timing`;
   }
   // Reached FAR of the TP distance, then stopped or back below (above) the entry.
   if (filled && outcome !== 'tp') {
-    const held = win.filter(b => b.t >= p.fillAt && b.t <= (p.exitAt ?? end)), dist = Math.abs(target - p.fill);
-    const i = held.findIndex(b => d * ((d === 1 ? b.h : b.l) - p.fill) >= FAR * dist);
+    // after the fill bar: inside it the high / low may come before the fill
+    const held = win.filter(b => b.t > p.fillAt && b.t <= (p.exitAt ?? end)), dist = Math.abs(target - p.fill);
+    const i = !held.length ? -1 : held.findIndex(b => d * ((d === 1 ? b.h : b.l) - p.fill) >= FAR * dist);
     if (i >= 0 && (outcome === 'sl' || held.slice(i + 1).some(b => d === 1 ? b.l < entry : b.h > entry))) {
       const mfe = d === 1 ? highest(held) : lowest(held), pct = Math.round(d * (mfe - p.fill) / dist * 100);
       add('TARGET_TOO_FAR', `去到 TP 距離嘅 ${pct}% 先${outcome === 'sl' ? '打返 SL' : '返轉頭過咗入場位'}`);
     }
   }
   if (outcome === 'tp') add('CLEAN_WIN', `乾淨贏 ${round(p.r, 2)}R，最多逆向 ${round(p.mae, 2)}R`);
-  if (outcome === 'sl' && !codes.some(c => ['STOP_IN_LIQUIDITY', 'STOP_TOO_TIGHT_HUNT', 'TARGET_TOO_FAR'].includes(c)))
-    add('CLEAN_LOSS', `乾淨輸 ${round(p.r, 2)}R：打 SL 之後 24 粒鐘冇掃完反彈去 TP`);
+  if (outcome === 'sl' && !partial && !codes.some(c => ['STOP_IN_LIQUIDITY', 'STOP_TOO_TIGHT_HUNT', 'TARGET_TOO_FAR'].includes(c)))
+    add('CLEAN_LOSS', deepHunt ?? `乾淨輸 ${round(p.r, 2)}R：打 SL 之後 24 粒鐘冇掃完反彈去 TP`);
   return { at: now, start, filled, fillAt: p.fillAt ?? null, fillType: p.fillType ?? null, fill: p.fill ?? null, outcome,
-    exitAt: p.exitAt ?? null, r: p.r ?? null, mae: p.mae ?? null, mfe: p.mfe ?? null, atr, codes, notes };
+    exitAt: p.exitAt ?? null, r: p.r ?? null, mae: p.mae ?? null, mfe: p.mfe ?? null, atr, partial, codes, notes };
 }
 
 // Lessons per source: night = evaluations made in the last 24 h (tonight's run), rolling = setups seen in the last 30 d.
+// A partial evaluation counts only as outcomes.waiting, never in n, codes, top or points.
 export function lessons(setups = [], { now = Date.now() } = {}) {
   const ok = setups.filter(s => s?.eval && !s.eval.error && Array.isArray(s.eval.codes));
   const by = list => Object.fromEntries(['pmr', 'smc', 'fred'].map(src => [src, stats(list.filter(s => s.source === src))]));
   return { at: now, night: by(ok.filter(s => s.eval.at >= now - DAY)), rolling: by(ok.filter(s => s.seenAt >= now - ROLLING)) };
 }
-function stats(list) {
-  const n = list.length, outcomes = { tp: 0, sl: 0, open: 0, nofill: 0 }, codes = {};
+function stats(all) {
+  const list = all.filter(s => !s.eval.partial), n = list.length, outcomes = { tp: 0, sl: 0, open: 0, nofill: 0, waiting: all.length - n }, codes = {};
   for (const s of list) {
     outcomes[s.eval.outcome] = (outcomes[s.eval.outcome] ?? 0) + 1;
     for (const c of s.eval.codes) codes[c] = (codes[c] ?? 0) + 1;
@@ -152,9 +163,10 @@ function stats(list) {
   return { n, outcomes, codes, top, small, points };
 }
 
-// Setups to (re)evaluate: never evaluated; or failed / still open / not filled while seen < 7 d ago.
-export const pickEval = (state, now) => (state?.setups ?? []).filter(s => !s.eval
-  || ((s.eval.error || s.eval.outcome === 'open' || s.eval.outcome === 'nofill') && now - s.seenAt < EVAL_WINDOW));
+// Setups to (re)evaluate: never evaluated; partial (whatever its age: it turns final once its window has passed); failed
+// while seen < 7 d ago.
+export const pickEval = (state, now) => (state?.setups ?? []).filter(s => !s.eval || s.eval.partial
+  || (s.eval.error && now - s.seenAt < EVAL_WINDOW));
 
 // On the fresh copy: evaluations by id (an error never replaces a good one; setups gone meanwhile are skipped), then lessons.
 export function mergeEvals(state, evals, now) {

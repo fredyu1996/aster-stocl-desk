@@ -2,7 +2,7 @@
 // review wall (south) and the Reviewer's rules + agent comms wall (west).
 import * as THREE from 'three';
 import { C, FONT, drawCandles, fmt, hhmm, marksOverlay, money, pct, statusColor, tradeOverlay } from './charts.mjs';
-import { dec, evt, ex, fredSt, hindZh, missV, pat, rec, reviewSt, rsn, st, zone } from './zh.mjs';
+import { dec, evt, ex, fredSt, hindZh, missV, pat, rec, REVIEW_PARTIAL, reviewSt, rsn, st, zone } from './zh.mjs';
 import { FRED_CHARTS, fredCharts, isClosed, liveFredPlans } from '../core/fred.mjs';
 
 export const DESKS = [
@@ -411,7 +411,7 @@ export function createWorld(canvas, { onPick }) {
       }
       const rows = [];
       if (past) rows.push(...(!m ? ['分析緊…'] : !ok ? ['分析失敗，30 分鐘後再試'] : [`PMR：${missV(m.pmr.verdict)}`, `SMC：${missV(m.smc.verdict)}`]));
-      if (closed) rows.push(...(reviewSt(p.review, exitAt) ? [reviewSt(p.review, exitAt)] : (p.review.verdicts ?? []).slice(0, 3)));
+      if (closed) rows.push(...(reviewSt(p.review) ? [reviewSt(p.review)] : [...(p.review.partial ? [REVIEW_PARTIAL] : []), ...(p.review.verdicts ?? [])].slice(0, 3)));
       const warn = past && ok && m.approx ? 'Entry 價唔喺嗰支 bar 入面，重新放喺啱嗰支 bar 再存' : null;
       if (warn) rows.push(warn);
       const ch = h - 128 - (rows.length ? rows.length * 36 + 24 : 0);

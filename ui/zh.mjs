@@ -59,9 +59,11 @@ export const side = d => (d === 1 || d === 'L' ? 'Long' : 'Short');
 // Coming / Past label on the Picks wall toolbar (core/fred.mjs fredStatus().coming).
 export const COMING = { none: '未畫', partial: '未畫齊', pending: '等入場', filled: '入咗', closed: '已平倉', cancelled: '取消咗', invalid: 'SL / Target 同一邊' };
 // Trade review (core/review.mjs) of a closed plan / resolved Past setup: null when a good review is there, else its status.
-// The nightly evaluator (bot/evaluate.mjs, 22:30 UTC) reviews once exit + 24 h (the stop-hunt window) has passed; an error is retried the next night.
-export const REVIEW_ST = { wait: '平倉 24 粒鐘後分析', busy: '等今晚分析（22:30 UTC）', error: '分析失敗，今晚再試' };
-export const reviewSt = (rv, exitAt, now = Date.now()) => rv?.error ? REVIEW_ST.error : rv ? null : now < exitAt + 864e5 ? REVIEW_ST.wait : REVIEW_ST.busy;
+// The nightly evaluator (bot/evaluate.mjs, 22:30 UTC) reviews every closed item; one reviewed before exit + 24 h (the stop-hunt
+// window) is partial and re-run the next night (tagged REVIEW_PARTIAL); an error is retried the next night.
+export const REVIEW_ST = { busy: '等今晚分析', error: '分析失敗，今晚再試' };
+export const REVIEW_PARTIAL = '初步（平倉未夠 24 粒鐘）';
+export const reviewSt = rv => rv?.error ? REVIEW_ST.error : rv ? null : REVIEW_ST.busy;
 // review.zone: object, null (entry outside his OB / FVG) or 'unknown' (no marks snapshot).
 export const zoneZh = z => z && typeof z === 'object' ? `${String(z.type).toUpperCase()} ${z.tf ?? ''} · ${z.widthAtr ?? '—'} ATR 闊`
   : z === 'unknown' ? '冇標記紀錄' : '唔喺你個 zone';
