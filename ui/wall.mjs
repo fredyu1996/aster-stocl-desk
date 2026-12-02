@@ -631,7 +631,7 @@ export function createChartWall(root, api) {
       const sb = el.querySelector('[data-skip]'); sb.classList.toggle('on', skip); sb.setAttribute('aria-pressed', skip);
     }
     const st2 = api.state();
-    $('[data-sub]').textContent = `Screener 心水 ${picks().length} 隻 · ${st2.cfg.collect?.pmr ? '收集數據模式：Reviewer 拒絕嘅單都照做' : st2.cfg.picksOnly ? 'Trader 只會喺呢度揀單' : 'Picks-only 已關：Trader 會做所有 watch 嘅股'} · 你手畫嘅 MSS 同 FVG/OB 會令 Trader 拒絕對頭嘅單（自動標記唔計）`;
+    $('[data-sub]').textContent = `Screener 心水 ${picks().length} 隻 · ${'Reviewer 只做評估，心水以外嘅單都會照做'} · 你手畫嘅 MSS 同 FVG/OB 會令 Trader 拒絕對頭嘅單（自動標記唔計）`;
   }
   function renderRail() {
     if (document.activeElement?.closest('.cw-rail input')) return;

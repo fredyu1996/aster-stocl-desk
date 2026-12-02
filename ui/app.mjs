@@ -512,8 +512,7 @@ function reviewer() {
     <td>${esc(zh.why(d))}</td><td>${Number.isFinite(d.netRR) ? d.netRR.toFixed(2) : ''}</td><td>${d.plan.grade}</td>
     <td title="${esc(tmLine(d.plan.tm))}">${d.plan.tm ? `${TM_ZH[d.plan.tm.tag]} ${d.plan.tm.share == null ? '' : Math.round(d.plan.tm.share * 100) + '%'}` : '—'}</td><td title="${esc(newsLine(d.plan.news))}">${d.plan.news ? NEWS_ZH[d.plan.news.tag] : '—'}</td></tr>`);
   return `<h2>Reviewer 審核</h2>
-    ${state.cfg.collect?.pmr ? `<p class="warn"><b>收集數據模式開咗：</b>net R:R 唔夠（淨回報仲 &gt; 0）、規則同唔喺心水都照做，單會標「收集模式」同記低略過咗乜。Settings 可以關。</p>` : ""}
-    <p class="muted">每個 proposal 都會核：扣埋 taker 手續費（每邊 ${state.cfg.fee * 100}%）、離場滑價（${state.cfg.slip * 100}%）同持倉期內嘅 funding 之後 net R:R ≥ ${state.cfg.minNetRR}、點差 ≤ ${state.cfg.maxSpreadPct}%、交易所 size 限制、持倉上限、你手畫嘅 chart 標記（同你最新 MSS 對頭，或者 entry 喺你反方向 FVG / OB 入面就拒絕），同埋生效規則（自動學到嘅同你批准嘅）。每單平倉後評 A–F。你有三次覆盤講同一樣嘢，會建議新規則，要你批准。</p>
+    <p class="muted">Reviewer 只做評估，唔會攔單：每個 proposal 都計扣埋 taker 手續費（每邊 ${state.cfg.fee * 100}%）、離場滑價（${state.cfg.slip * 100}%）同持倉期內嘅 funding 之後嘅 net R:R（參考下限 ${state.cfg.minNetRR}）、評 A–F、記低生效規則（自動學到嘅同你批准嘅）會點判，但規則、R:R 同心水都唔會令單被拒絕，單會標「收集模式」同記低略過咗乜。照舊攔嘅硬限制：點差 ≤ ${state.cfg.maxSpreadPct}%、交易所 size 限制、持倉上限、同一隻股已有倉、你手畫嘅 chart 標記（同你最新 MSS 對頭，或者 entry 喺你反方向 FVG / OB 入面）。你有三次覆盤講同一樣嘢，會建議新規則，要你批准。</p>
     <h3>生效規則</h3><ul class="rules">${active || '<li class="muted">冇。淨係基本檢查。</li>'}</ul>
     ${learnHTML()}
     <h3>規則建議（嚟自你嘅覆盤）</h3><ul class="rules">${props || '<li class="muted">冇建議：證據未夠。</li>'}</ul>
@@ -655,7 +654,7 @@ function smcPanel() {
   return `<h2>SMC Trader · 第二個 paper 戶口</h2>
     <p class="muted">你 crypto desk 嘅 SMC Trader（small-cap 設定），行佢自己嘅 code（${esc(SMC_SOURCE.code)}），掃${state.cfg.smcScope === 'picks' ? '北牆心水' : '所有 watch 緊嘅股（成交額排名 + 你嘅 pin，減你剔走嘅）'}。
     Setup：liquidity sweep → 帶 displacement 嘅結構轉換 → 15m（1h filter）或者 1h（4h filter）嘅 FVG（冇就 OB）回調，加埋延續單；永遠唔逆大時框。
-    ${state.cfg.collect?.smc ? `<b>收集數據模式：</b>crypto Reviewer 嘅規則（${esc(Object.keys(SMC_ADJ).join(' · '))}）暫停，用原始設定（quality ≥ 55），入咗嘅單標「原始」。Settings 可以關。` : `由你 crypto Reviewer 帶過嚟嘅規則：${esc(Object.entries(SMC_ADJ).map(([k, v]) => v === true ? k : `${k} ${v}`).join(' · '))}。`}你手畫嘅 MSS / FVG / OB 標記會否決對頭嘅入場，同 PMR Trader 一樣。
+    <b>原始設定：</b>crypto Reviewer 嘅規則（${esc(Object.keys(SMC_ADJ).join(' · '))}）暫停，用原始設定（quality ≥ 55），入咗嘅單標「原始」。你手畫嘅 MSS / FVG / OB 標記會否決對頭嘅入場，同 PMR Trader 一樣。
     佢每個 5m 收市行一步（用 5m K 線行持倉，先行不利嗰邊極值），同你 crypto 回測器重播嘅方法一樣。</p>
     ${m.error ? `<p class="down">上一個 cycle 出錯：${esc(m.error)}</p>` : ''}
     <div class="stats"><div><small>淨值</small><b>${money(eq)}</b></div><div><small>回報</small><b>${pct((eq / (a.start || 1000) - 1) * 100)}</b></div>
@@ -746,10 +745,8 @@ function settings() {
     <label>PMR Trader 用<select data-pmr>${Object.entries(PMR_PRESETS).map(([k, p]) => `<option value="${k}" ${c.pmrPreset === k ? 'selected' : ''}>${esc(p.label)}</option>`).join('')}${preset ? '' : '<option selected>自訂</option>'}</select></label>
     <p class="muted">而家：displacement ≥ ${P.dispAtr} ATR · POI 距離 ≤ ${P.poiDistAtr} ATR · 回測 ≤ ${P.retestMin} 分鐘 · 5m MSS ≤ ${P.mssMin} 分鐘 · 入場窗 ${P.entryWindowMin} 分鐘 · target ${P.targetR ? `固定 ${P.targetR}R` : '1H measured move'} · ${c.timeExitMin ? `${c.timeExitMin} 分鐘時間離場` : '冇時間離場（揸到 stop 或 target）'} · net R:R ≥ ${c.minNetRR}${edited ? '（R:R 手動改過）' : ''}。
     轉版本會一齊改 Scanner 參數同 net R:R 下限；已經掛咗嘅單同持倉照舊。「放寬 + 1.5R · 冇時間離場」喺 mark price 回測（12 隻 × 499 日）得 20 單、+12.3R，前後兩半 +2.8R（4 單）/ +9.5R（16 單），持倉中位 13 粒鐘，冇計 funding：樣本細，係 paper 試驗。</p>
-    <h3>收集數據模式</h3>
-    <p><label class="switch"><input type="checkbox" data-collect="pmr" ${c.collect?.pmr ? 'checked' : ''}> PMR Trader 唔使 Reviewer 批：net R:R 唔夠（淨回報仲 &gt; 0）、規則、唔喺心水都照做</label></p>
-    <p><label class="switch"><input type="checkbox" data-collect="smc" ${c.collect?.smc ? 'checked' : ''}> SMC Trader 唔用 crypto Reviewer 規則（HTF、深度、quality 65、OB 80、stop 0.6%、半倉 1.2R），用原始設定</label></p>
-    <p class="muted">你 2026-11-29 揀：而家要儲多啲 trade，所以預設開。每張照做嘅單都會記低 Reviewer 原本會點判（「Reviewer 會點判」），自動學習會用嚟比較：如果「會因 R:R 拒絕」嗰批真係蝕，佢會學返條規則。照舊有效嘅：交易開關、你手畫標記嘅否決、每隻一個倉、持倉上限、槓桿上限、點差、交易所 size。心水牆上 Reviewer 拒絕咗嘅單，時間窗未過都可以撳「✓ 照做」。</p>
+    <h3>Reviewer</h3>
+    <p class="muted">Reviewer 只做評估，唔會攔單（規則 / R:R / picks）。硬限制照舊：交易關、同一隻股已有倉、持倉上限、交易所最少落單量、點差、你嘅標記 veto、你撳 ✕ 拒絕。</p>
     <h3>戶口同風險</h3>
     <div class="grid">${num('universe', 'Watch 幾多隻（成交額排名）', 1)}${num('minVolume', '最少 24h 成交額（USDT）', 1000)}
     ${num('riskPct', '每單風險（淨值 %）')}${num('maxNotional', '每單最大名義（USDT）')}${num('levCap', '總槓桿上限（×）')}
@@ -794,7 +791,6 @@ $('#panel').addEventListener('click', e => {
 $('#panel').addEventListener('change', e => {
   if (e.target.matches('[data-look]')) { world.setLook(e.target.value); return; }
   if (e.target.matches('[data-pmr]')) { const v = e.target.value; if (PMR_PRESETS[v]) mutate(s => { applyPmrPreset(s.cfg, v); }); return; }
-  if (e.target.dataset.collect) { const k = e.target.dataset.collect, v = e.target.checked; mutate(s => { s.cfg.collect = { ...s.cfg.collect, [k]: v }; }); return; }
   if (e.target.dataset.smc === 'on') { const v = e.target.checked; mutate(s => { s.smc = { ...(s.smc ?? { trades: [], decisions: [] }), on: v }; }); return; }
   const k = e.target.dataset.cfg;
   if (!k) return;

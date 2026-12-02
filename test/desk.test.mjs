@@ -255,20 +255,35 @@ test('picks: held, then pins, then furthest PMR stage, then 24h volume; skips ar
   assert.deepEqual(choosePicks(scan, { board, n: 3, pins: ['EEE'], smc: ['AAA'] }).map(p => [p.symbol, p.why]), [['EEE', 'pinned'], ['AAA', 'smc'], ['CCC', 'setup']]);
 });
 
+// Collection mode is permanent (Fred 2026-12-02: the Reviewer evaluates, it does not block): a saved cfg.collect = off is forced on.
 const noCollect = () => { const s = freshState(); s.cfg.collect = { pmr: false, smc: false }; return s; };
-test('the Trader only takes proposals on picks unless picksOnly is off', () => {
+test('a proposal outside the picks is taken (COLLECT) even when the saved account had collection mode off', () => {
   const series = bars([[100.4, 100.6, 100.5], [100.3, 100.6, 100.5]]);
   const skipped = { ...noCollect(), skips: ['NVDAUSDT'] };
   const s = run(skipped, series, T0 + 2 * MIN + 1);
-  assert.equal(s.decisions[0].status, 'Declined');
-  assert.equal(s.decisions[0].reason, 'NOT_IN_PICKS');
-  assert.equal(s.orders.length, 0);
+  assert.equal(s.decisions[0].status, 'Approved');
+  assert.equal(s.decisions[0].reason, 'COLLECT');
   assert.deepEqual(s.picks, []);
-  const open = run({ ...skipped, cfg: { ...noCollect().cfg, picksOnly: false } }, series, T0 + 2 * MIN + 1);
-  assert.equal(open.decisions[0].status, 'Approved');
+  assert.deepEqual(s.cfg.collect, { pmr: true, smc: true });
   const picked = run(freshState(), series, T0 + 2 * MIN + 1);
   assert.deepEqual(picked.picks.map(p => [p.symbol, p.why]), [['NVDAUSDT', 'setup']]);
   assert.equal(picked.decisions[0].status, 'Approved');
+});
+
+test('the Reviewer never blocks: under-floor R:R (net reward > 0) and an active rule are taken, hard limits still decline', () => {
+  const series = bars([[100.4, 100.6, 100.5], [100.3, 100.6, 100.5]]);
+  const low = run(noCollect(), series, T0 + 2 * MIN + 1, plan({ target: 100.5 }));
+  assert.equal(low.decisions[0].status, 'Approved');
+  assert.equal(low.decisions[0].reason, 'COLLECT');
+  assert.ok(low.decisions[0].netRR < low.cfg.minNetRR);
+  const ruled = noCollect(); ruled.rules.active = [{ rule: 'avoidPattern', value: 'FLAG' }];
+  const rd = run(ruled, series, T0 + 2 * MIN + 1).decisions[0];
+  assert.equal(rd.status, 'Approved'); assert.match(rd.waived.join(), /RULE/);
+  const full = noCollect(); full.cfg.maxOpen = 1; full.positions = [{ symbol: 'X', entry: 1, qty: 1, direction: 1 }];
+  assert.equal(run(full, series, T0 + 2 * MIN + 1).decisions[0].reason, 'MAX_OPEN_POSITIONS');
+  const held = noCollect(); held.positions = [{ symbol: 'NVDAUSDT', entry: 1, qty: 1, direction: 1 }];
+  assert.equal(run(held, series, T0 + 2 * MIN + 1).decisions[0].reason, 'ALREADY_IN_SYMBOL');
+  assert.deepEqual(normalize({ cfg: { collect: { pmr: false, smc: false } } }).cfg.collect, { pmr: true, smc: true });
 });
 
 test('collection mode takes what the Reviewer would decline (picks, rules, net R:R > 0) and records the waived gate', () => {
@@ -292,14 +307,15 @@ test('collection mode takes what the Reviewer would decline (picks, rules, net R
   assert.equal(preTrade(plan(), { ...ctx, holding: true }, by).reason, 'ALREADY_IN_SYMBOL');
   assert.match(preTrade(plan(), { ...ctx, book: { bid: 99, ask: 101 } }, by).reason, /SPREAD/);
   assert.deepEqual(normalize({ cfg: {} }).cfg.collect, { pmr: true, smc: true });
-  assert.deepEqual(normalize({ cfg: { collect: { smc: false } } }).cfg.collect, { pmr: true, smc: false });
 });
 
 test('Fred can override a Reviewer decline while the entry window is open; account limits still hold', () => {
   const series = bars([[100.4, 100.6, 100.5], [100.3, 100.6, 100.5]]);
-  const s = run({ ...noCollect(), skips: ['NVDAUSDT'] }, series, T0 + 2 * MIN + 1);
-  const id = s.decisions[0].id, now = T0 + 3 * MIN + 5;
-  assert.equal(s.decisions[0].reason, 'NOT_IN_PICKS');
+  // Fred's own bear MSS vetoes the long: a decline the Reviewer's evaluation never waives.
+  const marks = { NVDAUSDT: [{ id: 'veto', type: 'mss', dir: 'bear', t1: T0 - 60 * MIN, p1: 101, tf: '15m' }] };
+  const s = run({ ...freshState(), marks }, series, T0 + 2 * MIN + 1);
+  const id = s.decisions[0].id, now = T0 + 3 * MIN + 5, veto = s.decisions[0].reason;
+  assert.match(veto, /bear MSS/);
   assert.equal(forceDecision(structuredClone(s), id, { now: T0 + 61 * MIN }).why, 'ENTRY_WINDOW_PASSED');
   assert.equal(forceDecision({ ...structuredClone(s), cfg: { ...s.cfg, on: false } }, id, { now }).why, 'TRADING_OFF');
   const f = structuredClone(s), r = forceDecision(f, id, { now, spec });
@@ -307,8 +323,8 @@ test('Fred can override a Reviewer decline while the entry window is open; accou
   assert.equal(f.orders.length, 1);
   assert.equal(f.orders[0].forced, true);
   assert.equal(f.orders[0].activeAfter, T0 + 3 * MIN);
-  assert.equal(f.orders[0].plan.gate, 'NOT_IN_PICKS');
-  assert.deepEqual([f.decisions[0].status, f.decisions[0].reason, f.decisions[0].overrode], ['Approved', 'FRED_OVERRIDE', 'NOT_IN_PICKS']);
+  assert.equal(f.orders[0].plan.gate, veto);
+  assert.deepEqual([f.decisions[0].status, f.decisions[0].reason, f.decisions[0].overrode], ['Approved', 'FRED_OVERRIDE', veto]);
   assert.equal(f.events[0].title, 'OVERRIDDEN');
   assert.equal(forceDecision(f, id, { now }).why, 'NOT_DECLINED');
   const full = structuredClone(s); full.positions = [{ symbol: 'AAPLUSDT', entry: 1, qty: 1, direction: 1 }, { symbol: 'X', entry: 1, qty: 1, direction: 1 }, { symbol: 'Y', entry: 1, qty: 1, direction: 1 }];

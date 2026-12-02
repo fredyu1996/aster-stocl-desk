@@ -22,7 +22,7 @@ export const DEFAULT_CFG = {
   // Data-collection mode (Fred, 2026-11-29: 「traders 既思路唔洗比 reviewer 限制住先，因為我地而家係要收集多啲 trade」):
   // pmr = take proposals the Reviewer would decline for net R:R (net reward still > 0), approved / learned rules or not being a
   // pick; smc = run the SMC Trader without the crypto Reviewer's rules (SMC_ADJ, the raw settings). Risk sizing, one position
-  // per symbol, max open, spread, exchange size and Fred's own mark veto still apply. Settings → 收集數據模式.
+  // per symbol, max open, spread, exchange size and Fred's own mark veto still apply. Always on: `normalize` forces it.
   collect: { pmr: true, smc: true },
   picks: 6, picksOnly: true, smcScope: 'watch', pmrPreset: PMR_PRESET_DEFAULT, presetRev: PMR_PRESET_REV, pmr: { ...PMR_PRESETS[PMR_PRESET_DEFAULT].pmr },
 };
@@ -62,7 +62,8 @@ export function normalize(state) {
   const base = freshState();
   const s = Object.assign(base, state ?? {});
   s.cfg = Object.assign({ ...DEFAULT_CFG }, state?.cfg ?? {});
-  s.cfg.collect = { ...DEFAULT_CFG.collect, ...(state?.cfg?.collect ?? {}) };
+  // Permanent (Fred, 2026-12-02: the Reviewer evaluates, it does not block): whatever an account saved, collection mode is on.
+  s.cfg.collect = { ...DEFAULT_CFG.collect };
   // Accounts saved before presets existed ran v1.4 (pmr {}); Fred switched them to the default preset on 2026-11-26.
   // Fred moved live paper to a new default (rev 1 = loose-2.5R, 2026-11-26; rev 2 = loose-1.5R-hold, 2026-11-26): an account
   // saved under an older rev takes the new default once; his own choice after that stands.
