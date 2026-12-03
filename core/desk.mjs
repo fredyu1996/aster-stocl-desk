@@ -65,7 +65,7 @@ export function normalize(state) {
   // Permanent (Fred, 2026-12-02: the Reviewer evaluates, it does not block): whatever an account saved, collection mode is on.
   s.cfg.collect = { ...DEFAULT_CFG.collect };
   // Accounts saved before presets existed ran v1.4 (pmr {}); Fred switched them to the default preset on 2026-11-26.
-  // Fred moved live paper to a new default (rev 1 = loose-2.5R, 2026-11-26; rev 2 = loose-1.5R-hold, 2026-11-26): an account
+  // Fred moved live paper to a new default (rev 1 = loose-2.5R, 2026-11-26; rev 2 = loose-1.5R-hold, 2026-11-26; rev 3 = loose-1.5R-r720, 2026-12-03): an account
   // saved under an older rev takes the new default once; his own choice after that stands.
   if (state?.cfg && !((state.cfg.presetRev ?? (state.cfg.pmrPreset ? 1 : 0)) >= PMR_PRESET_REV)) {
     applyPmrPreset(s.cfg, PMR_PRESET_DEFAULT); s.cfg.presetRev = PMR_PRESET_REV;
