@@ -477,16 +477,18 @@ test('coach: findings cite evidence, verdict ladder, no breach claimed where no 
   assert.equal(coach([tr(0, 20, 2)], { reviews: { t0: { agree: true } } }).verdict, 'OK');
 });
 
-test('PMR presets: fresh and older accounts move to loose-1.5R-hold once; Fred\'s later choice stands', () => {
+test('PMR presets: fresh and older accounts move to loose-1.5R-r720 once; Fred\'s later choice stands', () => {
   const f = freshState().cfg;
-  assert.equal(f.pmrPreset, 'loose-1.5R-hold');
-  assert.deepEqual(f.pmr, PMR_PRESETS['loose-1.5R-hold'].pmr);
+  assert.equal(f.pmrPreset, 'loose-1.5R-r720');
+  assert.deepEqual(f.pmr, PMR_PRESETS['loose-1.5R-r720'].pmr);
+  assert.equal(f.pmr.retestMin, 720); assert.equal(f.pmr.mssMin, 90);
   assert.equal(f.minNetRR, 1.2); assert.equal(f.timeExitMin, null); assert.equal(f.pmr.targetR, 1.5);
-  // Saved before presets (rev 0) and on loose-2.5R (rev 1): both take the new default, other settings stay.
-  for (const cfg of [{ ...DEFAULT_CFG, pmrPreset: undefined, presetRev: undefined, pmr: {}, minNetRR: 2, timeExitMin: 90, riskPct: 0.5 },
+  // Saved before presets (rev 0), on loose-2.5R (rev 1) and on loose-1.5R-hold (rev 2): all take the new default once.
+  for (const cfg of [{ ...DEFAULT_CFG, pmrPreset: 'loose-1.5R-hold', presetRev: 2, pmr: { ...PMR_PRESETS['loose-1.5R-hold'].pmr }, minNetRR: 1.2, timeExitMin: null, riskPct: 0.5 },
+    { ...DEFAULT_CFG, pmrPreset: undefined, presetRev: undefined, pmr: {}, minNetRR: 2, timeExitMin: 90, riskPct: 0.5 },
     { ...DEFAULT_CFG, pmrPreset: 'loose-2.5R', presetRev: undefined, pmr: { ...PMR_PRESETS['loose-2.5R'].pmr }, minNetRR: 1.5, timeExitMin: 90, riskPct: 0.5 }]) {
     const n = normalize({ cfg }).cfg;
-    assert.equal(n.pmrPreset, 'loose-1.5R-hold'); assert.equal(n.presetRev, 2);
+    assert.equal(n.pmrPreset, 'loose-1.5R-r720'); assert.equal(n.presetRev, 3); assert.equal(n.pmr.retestMin, 720);
     assert.equal(n.pmr.targetR, 1.5); assert.equal(n.minNetRR, 1.2); assert.equal(n.timeExitMin, null); assert.equal(n.riskPct, 0.5);
   }
   // After that, switching back to v1.4 sticks.

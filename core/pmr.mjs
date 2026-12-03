@@ -184,10 +184,14 @@ export const PMR_PRESETS = Object.freeze({
   // Fred, 2026-11-26: 「直接用呢個」 after the mark-price time-exit study (12 stock perps × 499 d: n 20, +12.3R, PF 3.1,
   // halves +2.8R n 4 / +9.5R n 16, median hold 13 h, funding not modelled). timeExitMin null = held until stop or target.
   'loose-1.5R-hold': { label: '放寬 + 1.5R target · 冇時間離場', pmr: { ...PMR_W2, dispAtr: 0.8, poiDistAtr: 1.0, targetR: 1.5 }, minNetRR: 1.2, timeExitMin: null },
+  // Fred, 2026-12-03: 「改720」 after the loosening grid (20 stock perps × 506 d, mark bars, collection mode): first retest
+  // 240 → 720 min, MSS stays 90 — n 66 → 81, −12.2R → −9.9R (R:R ≥ 1.2 subset n 32 +0.6R → n 38 +4.0R); longer MSS
+  // windows were worse at every retest setting. No variant was positive in both halves with a usable sample.
+  'loose-1.5R-r720': { label: '放寬 + 1.5R · 回踩 720 分鐘 · 冇時間離場', pmr: { ...PMR_W2, retestMin: 720, dispAtr: 0.8, poiDistAtr: 1.0, targetR: 1.5 }, minNetRR: 1.2, timeExitMin: null },
 });
-export const PMR_PRESET_DEFAULT = 'loose-1.5R-hold';
+export const PMR_PRESET_DEFAULT = 'loose-1.5R-r720';
 // Bump when Fred moves live paper to a new default: normalize re-applies the default once to accounts saved with an older rev.
-export const PMR_PRESET_REV = 2;
+export const PMR_PRESET_REV = 3;
 const AGENT = { PATTERN_CONFIRMED: 'screener', WAIT_POI: 'screener', WAIT_RETEST: 'screener', POI_TOUCHED: 'trader',
   LTF_CONFIRMED: 'trader', QUALIFIED: 'trader', SKIPPED: 'reviewer', EXPIRED: 'reviewer', CANCELLED: 'reviewer' };
 
