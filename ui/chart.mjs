@@ -7,7 +7,7 @@
 import { chartBars } from '../core/aster.mjs';
 import { HTF, HTF_LABEL, htfLevels } from '../core/levels.mjs';
 import { FIB, fibLevel } from '../core/reviewer.mjs';
-import { C, FONT, HTF_COLOR, fmt } from './charts.mjs';
+import { C, FONT, HTF_COLOR, fmt, htfOnly } from './charts.mjs';
 export { HTF_COLOR };
 export const TFS = ['1m', '5m', '15m', '1h', '4h', '1d'];
 export const SPAN = { '1m': 6e4, '5m': 3e5, '15m': 9e5, '1h': 36e5, '4h': 144e5, '1d': 864e5 };
@@ -38,7 +38,7 @@ function niceStep(range, n) {
 const mergeBars = (a = [], b = []) => { const m = new Map(a.map(x => [x.t, x])); for (const x of b) m.set(x.t, x); return [...m.values()].sort((p, q) => p.t - q.t); };
 const cache = {};
 // 15m / 1h / 4h previous-candle High / Low (core/levels.mjs), muted, thin; toggled by the host (htfOn).
-export const HTF_LEGEND = '15m / 1h / 4h H·L = 上一支完成咗嘅 15m / 1h / 4h K 線嘅高位同低位（即時圖以而家計；覆盤以 setup 開始嗰刻計，即係當時睇到嘅）';
+export const HTF_LEGEND = 'H·L = 上一支完成咗嘅 K 線嘅高位同低位，跟 chart 時框：1m / 5m / 15m 顯示 15m，1h 顯示 1h，4h / 1d 顯示 4h（即時圖以而家計；覆盤以 setup 開始嗰刻計）';
 // Legend of the 15m / 1h / 4h lines (shared by the Picks wall and the history viewer): colour swatches + the definition.
 export const htfLegend = () => `<span class="cw-legend" title="${HTF_LEGEND}">${Object.entries({ m15: '15m', h1: '1h', h4: '4h' })
   .map(([k, l]) => `<i style="background:${HTF_COLOR[k]}"></i>${l} H/L`).join(' ')} · 上一支完成咗嘅 K 線</span>`;
@@ -201,7 +201,7 @@ export class Chart {
       this.hud.textContent = '';
       return;
     }
-    const cw = this.cw, ch = this.ch, b = this.bars, n = b.length, layer = { zones: [], lines: [], marks: [], dots: [], ...this.wall.overlay?.(this) }, [s, e] = this.scale(layer), htf = this.htfNow();
+    const cw = this.cw, ch = this.ch, b = this.bars, n = b.length, layer = { zones: [], lines: [], marks: [], dots: [], ...this.wall.overlay?.(this) }, [s, e] = this.scale(layer), htf = this.htfNow(), htfTags = [];
     c.lineWidth = 1; c.setLineDash([]); c.globalAlpha = 1;
     c.font = `11.5px ${FONT}`; c.textBaseline = 'middle'; c.textAlign = 'left'; c.fillStyle = C.text; c.strokeStyle = C.grid;
     const st = niceStep(this.hi - this.lo, Math.max(2, Math.round(ch / 56)));
@@ -240,14 +240,14 @@ export class Chart {
       c.fillRect(xx - body / 2, y1, body, Math.max(1, y2 - y1));
     }
     c.globalAlpha = 1;
-    // 15m / 1h / 4h previous-candle High / Low: thin dotted muted lines, labelled at the left, one column per timeframe
-    c.font = `10.5px ${FONT}`; c.textAlign = 'left';
-    for (const [k, v] of Object.entries(htf ?? {})) for (const [p, sd] of v ? [[v.h, 'H'], [v.l, 'L']] : []) {
+    // Previous-candle High / Low of the chart's own timeframe only (1m / 5m / 15m → 15m, 1h → 1h, 4h / 1d → 4h): solid
+    // lines with filled price tags on the right axis (Fred, 2026-12-03).
+    for (const [k, v] of Object.entries(htfOnly(htf, this.tf) ?? {})) for (const [p, sd] of [[v.h, 'H'], [v.l, 'L']]) {
       const yy = Math.round(this.y(p)) + 0.5;
       if (!(yy >= 0 && yy <= ch)) continue;
-      c.strokeStyle = c.fillStyle = HTF_COLOR[k]; c.setLineDash([1, 3]);
-      c.beginPath(); c.moveTo(0, yy); c.lineTo(cw, yy); c.stroke(); c.setLineDash([]);
-      c.fillText(`${HTF_LABEL[k]} ${sd} ${fmt(p)}`, { m15: 4, h1: 96, h4: 188 }[k], sd === 'H' ? yy - 3 : yy + 11);
+      c.strokeStyle = HTF_COLOR[k]; c.beginPath(); c.moveTo(0, yy); c.lineTo(cw, yy); c.stroke();
+      htfTags.push({ yy, color: HTF_COLOR[k], price: p });
+      c.fillStyle = HTF_COLOR[k]; c.textAlign = 'right'; c.font = `11px ${FONT}`; c.fillText(`${HTF_LABEL[k]} ${sd}`, cw - 6, sd === 'H' ? yy - 4 : yy + 12);
     }
     c.font = `11.5px ${FONT}`;
     // Labels of nearby lines are nudged apart (sorted by height) so the PMR and SMC levels stay readable.
@@ -290,6 +290,7 @@ export class Chart {
     c.setLineDash([]); c.restore();
     c.font = `600 11.5px ${FONT}`; c.textBaseline = 'middle'; c.textAlign = 'left';
     const box = (txt, yy, bg, fg) => { c.fillStyle = bg; c.fillRect(cw, yy - 9, AX, 18); c.fillStyle = fg; c.fillText(txt, cw + 6, yy); };
+    for (const t of htfTags) box(fmt(t.price), t.yy, t.color, '#0b1120');
     box(fmt(lc), Math.min(ch - 9, Math.max(9, ly)), lup ? UP : DOWN, '#0b1120');   // pinned to the axis edge when the price is off-screen
     let hi = n - 1;
     if (hx != null) {

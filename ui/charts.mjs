@@ -39,6 +39,10 @@ export const ago = t => { const m = Math.round((Date.now() - t) / 60000); return
 // 15m / 1h / 4h previous-candle High / Low (invariant 19), muted. wallLevels: levels from a wall chart's own bars (tf = their
 // interval; scanner bars carry `start`); at = a past moment (closed / Past items), else live: hidden when the last candle is stale (closes > 2 spans ago).
 export const HTF_COLOR = { m15: '#7f98b3', h1: '#b5935e', h4: '#a184c4' };
+// Fred, 2026-12-03: 「按唔同timeframe 先會顯示唔同timeframe 既H/L」 — a chart shows only the H/L of its own timeframe
+// (1m / 5m / 15m → 15m, 1h → 1h, 4h / 1d → 4h).
+export const htfKeyOf = tf => ({ '1h': 'h1', '4h': 'h4', '1d': 'h4' })[tf] ?? 'm15';
+export const htfOnly = (levels, tf) => { const k = htfKeyOf(tf); return levels?.[k] ? { [k]: levels[k] } : null; };
 const WALL_SPAN = { '1m': 6e4, '5m': 3e5, '15m': 9e5, '1h': 36e5 };
 export function wallLevels(bars, tf, at = null) {
   try { if (localStorage.getItem('asd_htf') === 'false') return null; } catch { /* storage blocked: on */ }
@@ -92,18 +96,19 @@ export function drawCandles(ctx, box, bars, { lines = [], zones = [], marks = []
     ctx.fillStyle = l.color; ctx.fillRect(x + w - pad.r, yy - font * 0.65, pad.r, font * 1.3);
     ctx.fillStyle = '#0b1120'; ctx.fillText(`${l.label ?? ''} ${fmt(l.price)}`.trim(), x + w - pad.r + 3, yy + font * 0.35);
   }
-  // thin dotted muted lines; small labels at the right edge inside the plot, one column per timeframe (H above, L below the line)
-  ctx.font = `${font * 0.75}px ${FONT}`; ctx.textAlign = 'right'; ctx.lineWidth = 1;
-  Object.keys(HTF_COLOR).forEach((k, i) => {
+  // solid lines with a filled price tag on the right axis, like the trade levels (Fred, 2026-12-03)
+  ctx.font = `${font * 0.8}px ${FONT}`; ctx.textAlign = 'left'; ctx.lineWidth = 1;
+  for (const k of Object.keys(HTF_COLOR)) {
     const v = levels?.[k];
     for (const [price, sd] of v ? [[v.h, 'H'], [v.l, 'L']] : []) {
       const yy = Y(price);
       if (!(yy >= y + pad.t && yy <= y + h - pad.b)) continue;
-      ctx.strokeStyle = ctx.fillStyle = HTF_COLOR[k]; ctx.setLineDash([2, 4]);
-      ctx.beginPath(); ctx.moveTo(x + pad.l, yy); ctx.lineTo(x + w - pad.r, yy); ctx.stroke(); ctx.setLineDash([]);
-      ctx.fillText(`${HTF_LABEL[k]} ${sd}`, x + w - pad.r - 4 - (2 - i) * font * 3.1, sd === 'H' ? yy - 3 : yy + font * 0.7);
+      ctx.strokeStyle = HTF_COLOR[k];
+      ctx.beginPath(); ctx.moveTo(x + pad.l, yy); ctx.lineTo(x + w - pad.r, yy); ctx.stroke();
+      ctx.fillStyle = HTF_COLOR[k]; ctx.fillRect(x + w - pad.r, yy - font * 0.6, pad.r, font * 1.2);
+      ctx.fillStyle = '#0b1120'; ctx.fillText(`${HTF_LABEL[k]} ${sd} ${fmt(price)}`, x + w - pad.r + 3, yy + font * 0.3);
     }
-  });
+  }
   ctx.textAlign = 'left'; ctx.font = `${font * 0.85}px ${FONT}`;
   for (const m of marks) {
     if (m.t < t0) continue;
