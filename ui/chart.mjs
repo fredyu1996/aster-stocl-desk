@@ -141,7 +141,11 @@ export class Chart {
   // HTF levels to draw: the host's own (a setup's recorded levels), else fetched as of htfAt (else live); null = off.
   htfNow() {
     if (!this.wall.htfOn?.()) return null;
-    return this.wall.htfFixed?.(this.sym) ?? htfGet(this.sym, this.src(), this.wall.htfAt?.(this.sym) ?? null, () => this.draw());
+    const fixed = this.wall.htfFixed?.(this.sym), at = this.wall.htfAt?.(this.sym) ?? null;
+    if (fixed) return fixed;
+    // live chart on 1m / 5m / 15m: its own candles cover the previous 4h candle → no extra request (Aster 429s on bursts)
+    if (at == null && SPAN[this.tf] <= SPAN['15m'] && this.bars.length) { const lv = htfLevels({ [this.tf]: this.bars }, Date.now()); if (lv.m15 && lv.h1 && lv.h4) return lv; }
+    return htfGet(this.sym, this.src(), at, () => this.draw());
   }
   xc(i) { return (i + 0.5 - this.start) * this.bw; }
   ix(x) { return x / this.bw + this.start - 0.5; }
