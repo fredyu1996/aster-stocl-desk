@@ -1,7 +1,7 @@
 // Walkable 3D room: five agent desks (PMR Screener / Trader / Reviewer / Intel + the SMC Trader), the Screener picks wall (north), positions wall (east),
 // review wall (south) and the Reviewer's rules + agent comms wall (west).
 import * as THREE from 'three';
-import { C, FONT, drawCandles, fmt, hhmm, marksOverlay, money, pct, statusColor, tradeOverlay, wallLevels } from './charts.mjs';
+import { C, FONT, drawCandles, fmt, hhmm, marksOverlay, money, pct, statusColor, tradeOverlay, wallLevels, htfOnly } from './charts.mjs';
 import { dec, evt, ex, fredSt, hindZh, missV, pat, rec, REVIEW_PARTIAL, reviewSt, rsn, st, zone } from './zh.mjs';
 import { FRED_CHARTS, fredCharts, isClosed, liveFredPlans } from '../core/fred.mjs';
 
@@ -236,7 +236,7 @@ export function createWorld(canvas, { onPick }) {
         ov.lines.push(...mo.lines); ov.zones.push(...mo.zones); ov.marks.push(...mo.marks);
       }
       const tag = live ? (live.entryAt ? ' · 持倉' : ' · 掛單') : p.why === 'pinned' ? ' · ★' : '';
-      drawCandles(ctx, { x, y, w: bw, h: bh }, bars, { ...ov, levels: wallLevels(bars, '15m'), font: 30, title: `${p.symbol.replace('USDT', '')} ${fmt(p.price)}${tag}` });
+      drawCandles(ctx, { x, y, w: bw, h: bh }, bars, { ...ov, levels: htfOnly(wallLevels(bars, '15m'), '15m'), font: 30, title: `${p.symbol.replace('USDT', '')} ${fmt(p.price)}${tag}` });
       ctx.font = `600 28px ${FONT}`; ctx.fillStyle = statusColor(p.status); ctx.textAlign = 'right';
       ctx.fillText(clip(ctx, st(p.status), bw * 0.45), x + bw - 160, y + 38); ctx.textAlign = 'left';
     });
@@ -294,7 +294,7 @@ export function createWorld(canvas, { onPick }) {
         ctx.fillStyle = C.bg; ctx.fillRect(x + 14, y, bw - 20, chartH);
         ctx.fillStyle = '#e2e8f0'; ctx.font = `600 26px ${FONT}`; ctx.fillText(clip(ctx, title, bw - 50), x + 22, y + 34);
         ctx.fillStyle = C.text; ctx.font = `26px ${FONT}`; ctx.fillText('呢隻唔喺 watch list，冇 5m K 線 · 撳去心水牆睇', x + 22, y + chartH / 2);
-      } else drawCandles(ctx, { x: x + 14, y, w: bw - 20, h: chartH }, m5, { ...tradeOverlay(p), levels: wallLevels(m5, '5m'), font: 26, title });
+      } else drawCandles(ctx, { x: x + 14, y, w: bw - 20, h: chartH }, m5, { ...tradeOverlay(p), levels: htfOnly(wallLevels(m5, '5m'), '5m'), font: 26, title });
       let ty = y + chartH + 42;
       ctx.font = `600 30px ${FONT}`; ctx.fillStyle = '#e2e8f0';
       ctx.fillText(clip(ctx, `入場 ${fmt(p.entry)} · SL ${fmt(p.stop)} · TP ${fmt(p.target)}`, bw - 40), x + 24, ty); ty += 46;
@@ -417,7 +417,7 @@ export function createWorld(canvas, { onPick }) {
       if (warn) rows.push(warn);
       const ch = h - 128 - (rows.length ? rows.length * 36 + 24 : 0);
       const res = past ? (ok ? ` · 事後 ${hindZh(hind)}` : '') : closed ? ` · ${p.r >= 0 ? '+' : ''}${p.r.toFixed(2)}R` : ` · R:R ${p.rr.toFixed(1)}`;
-      drawCandles(ctx, { x, y: 116, w: fw - 16, h: ch }, bars, { ...ov, levels: wallLevels(bars, '1h', own ? from : null), font: 26, empty, title: `${name} · ${past ? 'Past' : fredSt(p)}${res}` });
+      drawCandles(ctx, { x, y: 116, w: fw - 16, h: ch }, bars, { ...ov, levels: htfOnly(wallLevels(bars, '1h', own ? from : null), '1h'), font: 26, empty, title: `${name} · ${past ? 'Past' : fredSt(p)}${res}` });
       ctx.font = `26px ${FONT}`;
       rows.forEach((t, j) => { ctx.fillStyle = t === warn ? '#fbbf24' : '#cbd5e1'; ctx.fillText(clip(ctx, t, tw), tx, 116 + ch + 34 + j * 36); });
     });
