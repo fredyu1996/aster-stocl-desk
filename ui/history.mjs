@@ -5,6 +5,7 @@
 // through api.setReviewMarks; nothing else is written.
 import { startOf } from '../core/evaluate.mjs';
 import { isClosed } from '../core/fred.mjs';
+import { reviewMarksOf } from '../core/reviewmarks.mjs';
 import { pmrId } from '../core/setups.mjs';
 import { Chart, HTF_LEGEND, LS, TFS, htfLegend, uid } from './chart.mjs';
 import { C, fmt, hhmm } from './charts.mjs';
@@ -38,7 +39,9 @@ export function historyItems(state) {
   }
   for (const t of state.smc?.trades ?? []) join(t.id, 'smc', t, t.entryAt, poi(t.plan?.poi && { ...t.plan.poi, tf: t.plan.tf }));
   for (const p of state.fred?.plans ?? []) if (isClosed(p)) join(p.id, 'fred', p, p.activeAfter ?? p.fillAt, null, p);
-  return [...items.values()].filter(it => Number.isFinite(it.start)).map(it => ({ ...it, ...facts(it) })).sort((a, b) => b.start - a.start);
+  // reviewMarks: Fred's labels on the row, read live from state.reviewMarks (never a copy stored on the evaluation)
+  return [...items.values()].filter(it => Number.isFinite(it.start)).map(it => ({ ...it, ...facts(it), reviewMarks: reviewMarksOf(state, it.id) }))
+    .sort((a, b) => b.start - a.start);
 }
 
 // Fill / exit and the row's outcome: a final evaluation first, then the real trade, else waiting (not evaluated, partial, failed).
@@ -69,8 +72,9 @@ const OUTS = [['all', '全部結果'], ...['tp', 'sl', 'open', 'nofill', 'waitin
 // Review marks tools (Fred 2026-12-03: 「覆盤應該都可以比我zoom 個chart, 同埋可以比我mark OB, FVG 等等既label」): the Picks wall's
 // mark types, saved per item in state.reviewMarks (never state.marks: no effect on the traders or the marks veto).
 const TOOLS = [['cursor', '游標'], ['fvg', 'FVG'], ['ob', 'OB'], ['mss', 'MSS'], ['liq', 'Liquidity'], ['HH', 'HH'], ['HL', 'HL'], ['LH', 'LH'], ['LL', 'LL'], ['fib', 'Fib'], ['erase', '擦走']];
-const vsLine = e => [e?.slVsLevels && `SL 喺 ${e.slVsLevels.label} 外 ${e.slVsLevels.atr ?? '?'} ATR`,
-  e?.tpVsLevels && `TP 最近 ${e.tpVsLevels.label}（${e.tpVsLevels.atr > 0 ? 'TP 之後' : 'TP 之前'} ${Math.abs(e.tpVsLevels.atr ?? NaN).toFixed(2)} ATR）`].filter(Boolean).join(' · ');
+const atrOk = x => Number.isFinite(x); // no ATR (too few 1h bars): no distance, never 「NaN ATR」
+const vsLine = e => [e?.slVsLevels && `SL 喺 ${e.slVsLevels.label} 外${atrOk(e.slVsLevels.atr) ? ` ${e.slVsLevels.atr} ATR` : ''}`,
+  e?.tpVsLevels && `TP 最近 ${e.tpVsLevels.label}${atrOk(e.tpVsLevels.atr) ? `（${e.tpVsLevels.atr > 0 ? 'TP 之後' : 'TP 之前'} ${Math.abs(e.tpVsLevels.atr).toFixed(2)} ATR）` : ''}`].filter(Boolean).join(' · ');
 
 // api: { state(), setReviewMarks(id, list), onReview(tradeId), onClose() }
 export function createHistory(api) {
@@ -106,7 +110,7 @@ export function createHistory(api) {
   }
   const host = {
     api: { state: api.state }, tool: () => tool, dir: () => dir, htfOn: () => htfOn, tfOf: () => tf, setActive() {},
-    marksOf: () => api.state().reviewMarks?.[chartFor] ?? [],
+    marksOf: () => reviewMarksOf(api.state(), chartFor),
     addMark(sym, m) { save([...host.marksOf(), { ...m, id: uid(), at: Date.now() }]); },
     removeMark(sym, id) { save(host.marksOf().filter(m => m.id !== id)); },
     overlay: ch => overlay(cur(), ch),

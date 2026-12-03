@@ -5,7 +5,7 @@ import { loadMarket } from '../core/aster.mjs';
 import { cycle, nearProposal, normalize, persistable } from '../core/desk.mjs';
 import { fredSymbols } from '../core/fred.mjs';
 import { LEARN_EVERY, fetchLearnSample } from '../core/learn.mjs';
-import { instantPass } from '../core/instant.mjs';
+import { instantPass, once } from '../core/instant.mjs';
 import { analyzePast, applyMiss, pickPast } from '../core/miss.mjs';
 import { loadNews } from '../core/news.mjs';
 import { loadPosture } from '../core/regime.mjs';
@@ -14,6 +14,8 @@ import { store, update } from '../core/github.mjs';
 
 const env = process.env;
 const now = Date.now();
+// update() re-runs step() after a write conflict (up to 3×): the miss report and the instant grading are fetched once per run.
+const memo = new Map();
 
 function held(state) {
   // Held symbols and Fred's pinned picks are always scanned.
@@ -41,10 +43,10 @@ async function step(prev) {
   const next = withSmc(cycle(base, market, { now, by: 'cloud' }), market, core, { now });
   // One of Fred's Past setups per cycle gets its miss report (record only; analyzePast never rejects).
   const ps = pickPast(base, now);
-  if (ps) applyMiss(next, ps.id, await analyzePast(base, ps, { now, exInfo: market.info }));
+  if (ps) applyMiss(next, ps.id, await once(memo, `miss|${ps.id}`, () => analyzePast(base, ps, { now, exInfo: market.info })));
   // At most one item that closed since it was last graded gets its review / evaluation now (core/instant.mjs; never rejects);
   // the nightly evaluator (bot/evaluate.mjs) finalises them and computes the lessons.
-  const inst = await instantPass(base, next, { now });
+  const inst = await instantPass(base, next, { now, memo });
   next.cloud = { ...summary(next, Date.now() - now), instant: inst && { kind: inst.kind, id: inst.id, error: inst.result?.error ?? null, partial: inst.result?.partial ?? null } };
   return persistable(next);
 }

@@ -9,7 +9,6 @@ import { evaluateGroup, mergeEvals, pickEval, setupPlan, setupSource } from '../
 import { store, update } from '../core/github.mjs';
 import { MIN } from '../core/pmr.mjs';
 import { analyzeTrade, applyReview, pickReview } from '../core/review.mjs';
-import { withReviewMarks } from '../core/reviewmarks.mjs';
 import { recordSetups } from '../core/setups.mjs';
 
 const H = 60 * MIN, DAY = 24 * H;
@@ -34,7 +33,7 @@ export async function runEvaluations(prev, { now = Date.now(), get, log = () => 
   // ones (pickReview), one after another; an item reviewed or failed in this run is not picked again in it.
   const reviews = [];
   for (let it, i = 0; i < REVIEWS_MAX && (it = pickReview(state, now)); i++) {
-    const rv = withReviewMarks(state, it.id, await analyzeTrade(state, it, { now, get }));
+    const rv = await analyzeTrade(state, it, { now, get });
     applyReview(state, it.id, rv);
     reviews.push([it.id, rv]);
   }

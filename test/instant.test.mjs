@@ -78,3 +78,30 @@ test('instant: a PMR / SMC setup whose trade closed after its last evaluation; n
   assert.equal(pickInstant(s, now + 30 * MIN).id, 'smc|AUSDT|5');
   assert.equal(applyInstant(s, { kind: 'eval', id: 'gone', result: { at: now } }), false);
 });
+
+test('instant: a retried driver step (update() conflict) reuses the memoized result, no second fetch', async () => {
+  const base = closedPlan({ log: false }), now = T0 + 10 * MIN, memo = new Map(), reqs = [];
+  const a = await instantPass(base, structuredClone(base), { now, get: klines(reqs), memo });
+  const n = reqs.length;
+  assert.ok(n > 0);
+  const next = structuredClone(base), b = await instantPass(base, next, { now, get: klines(reqs), memo });
+  assert.equal(reqs.length, n, 'no fetch on the retry');
+  assert.deepEqual(b, a);
+  assert.ok(next.fred.plans[0].review.partial, 'applied onto the retry copy');
+});
+
+test('instant: a fetch slower than the time budget is skipped (nothing applied, nothing memoized)', async () => {
+  const base = closedPlan({ log: false }), memo = new Map(), next = structuredClone(base);
+  const slow = () => new Promise(r => setTimeout(() => r([]), 200));
+  assert.equal(await instantPass(base, next, { now: T0 + 10 * MIN, get: slow, memo, budget: 20 }), null);
+  assert.equal(next.fred.plans[0].review, undefined);
+  assert.equal(memo.size, 0);
+});
+
+test('instant: errors are retried only within 7 days of the exit', () => {
+  const s = closedPlan(), exit = s.fred.plans[0].exitAt, id = s.fred.plans[0].id;
+  s.fred.plans[0].review = { at: exit + MIN, error: 'HTTP 429' };
+  s.setups.find(x => x.id === id).eval = { at: exit + MIN, error: 'HTTP 429' };
+  assert.equal(pickInstant(s, exit + 6 * 24 * H)?.id, id);
+  assert.equal(pickInstant(s, exit + 7 * 24 * H + MIN), null);
+});

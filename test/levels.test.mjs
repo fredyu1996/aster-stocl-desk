@@ -4,7 +4,8 @@ import { freshState, normalize } from '../core/desk.mjs';
 import { evaluateSetup } from '../core/evaluate.mjs';
 import { htfLevels, levelsVs } from '../core/levels.mjs';
 import { MIN } from '../core/pmr.mjs';
-import { REVIEW_ITEMS_MAX, REVIEW_MARKS_MAX, addReviewMark, eraseReviewMark, normalizeReviewMarks, setReviewMarks, withReviewMarks } from '../core/reviewmarks.mjs';
+import { REVIEW_ITEMS_MAX, REVIEW_MARKS_MAX, addReviewMark, eraseReviewMark, normalizeReviewMarks, reviewMarksOf, setReviewMarks } from '../core/reviewmarks.mjs';
+import { historyItems } from '../ui/history.mjs';
 import { recordSetups } from '../core/setups.mjs';
 
 const H = 60 * MIN, T4 = Date.parse('2026-11-23T12:00:00Z'); // a 4h candle opens here (UTC-aligned)
@@ -56,6 +57,15 @@ test('levelsVs: level the SL sits beyond, nearest level to the TP, note when the
   assert.deepEqual(levelsVs({ direction: 1, entry: 100, stop: 99, target: 103 }, null, 1), { slVsLevels: null, tpVsLevels: null, note: null });
 });
 
+test('evaluator: a stored level per key wins, a stored null is recomputed from the bars', () => {
+  const bars = minutes(), stored = { m15: { h: 500, l: 1, t: 0 }, h1: null, h4: null };
+  const s = { id: 'p', source: 'pmr', symbol: 'XUSDT', direction: 1, entry: 100, stop: 98.9, target: 103, poiAt: T4 + H, seenAt: T4 + H, levels: stored };
+  const e = evaluateSetup(s, bars, { cfg: normalize(freshState()).cfg, now: T4 + 2 * H });
+  assert.deepEqual(e.levels.m15, stored.m15);
+  assert.deepEqual(e.levels.h1, { h: 101, l: 99, t: T4 });
+  assert.deepEqual(e.levels.h4, { h: 101, l: 99, t: T4 - 4 * H });
+});
+
 test('setups record the levels known at their start; the evaluator reports SL / TP against them', () => {
   const s = normalize(freshState()), bars = minutes();
   s.fred.past = [{ id: 'past-1', kind: 'past', symbol: 'NVDAUSDT', direction: 1, entry: 100, stop: 98.9, target: 103, t1: T4, savedAt: T4 + H }];
@@ -93,8 +103,18 @@ test('review marks: per item, add / erase, caps, normalize old or broken states'
   assert.deepEqual(normalize({}).reviewMarks, {});
   assert.deepEqual(normalizeReviewMarks({ a: [m('ok'), { type: 'ob' }, null], b: 'x', c: [] }), { a: [m('ok')] });
   assert.deepEqual(normalizeReviewMarks([1]), {});
-  // attached to a result (errors stay bare)
-  assert.deepEqual(withReviewMarks(s, 'a', { at: 1 }).reviewMarks.map(x => x.id), ['m4']);
-  assert.deepEqual(withReviewMarks(s, 'a', { at: 1, error: 'x' }), { at: 1, error: 'x' });
-  assert.deepEqual(withReviewMarks(s, 'zz', { at: 1 }), { at: 1 });
+  assert.deepEqual(reviewMarksOf(s, 'a').map(x => x.id), ['m4']);
+  assert.deepEqual(reviewMarksOf(s, 'zz'), []);
+});
+
+test('review marks drawn after a final grade are read live by the consumer; evaluations never store a copy', () => {
+  const s = normalize(freshState()), bars = minutes();
+  s.setups = [{ id: 'pmr|X|1|2', source: 'pmr', symbol: 'XUSDT', direction: 1, entry: 100, stop: 98.9, target: 103, poiAt: T4, seenAt: T4 }];
+  const e = evaluateSetup(s.setups[0], bars, { cfg: s.cfg, now: T4 + 2 * H });
+  s.setups[0].eval = { ...e, partial: false };
+  assert.ok(!('reviewMarks' in e));
+  addReviewMark(s, 'pmr|X|1|2', { id: 'r1', type: 'fvg', t1: T4, p1: 100, p2: 101, dir: 'bull' }); // after the final grade
+  const row = historyItems(s).find(x => x.id === 'pmr|X|1|2');
+  assert.deepEqual(row.reviewMarks.map(m => m.id), ['r1']);
+  assert.ok(!('reviewMarks' in row.eval));
 });

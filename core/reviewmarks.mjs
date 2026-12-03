@@ -1,7 +1,8 @@
 // Review marks (Fred, 2026-12-03: 「覆盤應該都可以比我zoom 個chart, 同埋可以比我mark OB, FVG 等等既label」): the OB / FVG /
 // MSS / liquidity / HH HL LH LL / fib labels he draws on a past setup or trade in the 覆盤牆 history viewer (ui/history.mjs).
 // Stored per item id in state.reviewMarks[id], never in state.marks: they never reach markCheck (the marks veto), the traders
-// or Fred's plans. The evaluator copies them onto the item's evaluation / review as `reviewMarks` (his labels, record only).
+// or Fred's plans. Never copied onto an evaluation / review: consumers (the viewer, historyItems) read them live by item id, so
+// marks drawn after a final grade still show (his labels, record only).
 export const REVIEW_MARKS_MAX = 60; // per item, newest kept
 export const REVIEW_ITEMS_MAX = 300; // items, the least recently edited dropped first
 
@@ -32,8 +33,5 @@ export function normalizeReviewMarks(x) {
   return out;
 }
 
-// An evaluation / review result with the item's review marks attached (errors stay bare).
-export function withReviewMarks(state, id, result) {
-  const rm = state?.reviewMarks?.[id];
-  return result && !result.error && rm?.length ? { ...result, reviewMarks: structuredClone(rm) } : result;
-}
+// One item's review marks, read live (never a stored copy).
+export const reviewMarksOf = (state, id) => state?.reviewMarks?.[id] ?? [];

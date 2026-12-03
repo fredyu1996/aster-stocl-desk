@@ -143,6 +143,9 @@ export class Chart {
     if (!this.wall.htfOn?.()) return null;
     const fixed = this.wall.htfFixed?.(this.sym), at = this.wall.htfAt?.(this.sym) ?? null;
     if (fixed) return fixed;
+    // live: only while the chart is current (its last candle closes within one span of now); stale candles → hidden
+    const last = this.bars.at(-1);
+    if (at == null && !(last && last.t + 2 * this.span >= Date.now())) return null;
     // live chart on 1m / 5m / 15m: its own candles cover the previous 4h candle → no extra request (Aster 429s on bursts)
     if (at == null && SPAN[this.tf] <= SPAN['15m'] && this.bars.length) { const lv = htfLevels({ [this.tf]: this.bars }, Date.now()); if (lv.m15 && lv.h1 && lv.h4) return lv; }
     return htfGet(this.sym, this.src(), at, () => this.draw());

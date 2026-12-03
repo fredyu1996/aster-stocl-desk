@@ -7,7 +7,6 @@ import { isClosed, walkPlan } from './fred.mjs';
 import { MIN } from './pmr.mjs';
 import { htfLevels, levelsVs } from './levels.mjs';
 import { atr1h, fetchRange, hours, swings } from './review.mjs';
-import { withReviewMarks } from './reviewmarks.mjs';
 import { economics } from './reviewer.mjs';
 
 const H = 60 * MIN, DAY = 24 * H;
@@ -154,7 +153,9 @@ export function evaluateSetup(setup, all = [], { cfg, marks = [], now = Date.now
     add('CLEAN_LOSS', deepHunt ?? `乾淨輸 ${round(p.r, 2)}R：打 SL 之後 24 粒鐘冇掃完反彈去 TP`);
   if (gap) { codes.length = 0; notes.length = 0; notes.push('K 線未去到你平倉（後 24 粒鐘），冇診斷'); }
   // 15m / 1h / 4h previous-candle High / Low known at the start (record only, core/levels.mjs): where the SL / TP sit.
-  const levels = setup.levels ?? htfLevels(bars1m, start), vs = levelsVs(setup, levels, atr);
+  // a level the setup recorded wins per timeframe; one it could not (null: bars short at record time) is recomputed
+  const calc = htfLevels(bars1m, start), levels = Object.fromEntries(Object.entries(calc).map(([k, v]) => [k, setup.levels?.[k] ?? v]));
+  const vs = levelsVs(setup, levels, atr);
   if (vs.note) notes.push(vs.note);
   return { at: now, start, filled, fillAt: p.fillAt ?? null, fillType: p.fillType ?? null, fill: p.fill ?? null, outcome,
     exitAt: p.exitAt ?? null, r: p.r ?? null, mae: p.mae ?? null, mfe: p.mfe ?? null, atr, partial, codes, notes,
@@ -215,8 +216,7 @@ export const setupSource = (s, cfg) => (s.source === 'smc' ? cfg.smcSource : cfg
 
 // Grades the setups of one symbol / bar source on one sequential fetch (the nightly evaluator per group, the instant pass at
 // close per setup, core/instant.mjs): from the earliest start − LOOKBACK up to start + 8 d (or Fred's real exit + 24 h), capped
-// at now. → Map id → evaluation; a failure is recorded per setup as { at, error }, never thrown. Fred's review marks of the
-// item (state.reviewMarks[id]) ride along as reviewMarks: his labels, record only.
+// at now. → Map id → evaluation; a failure is recorded per setup as { at, error }, never thrown.
 export async function evaluateGroup(state, cfg, symbol, source, items, { now = Date.now(), get } = {}) {
   const out = new Map();
   let bars = null, err = null;
@@ -231,7 +231,7 @@ export async function evaluateGroup(state, cfg, symbol, source, items, { now = D
     try {
       if (err) throw new Error(err);
       const marks = s.source === 'fred' ? plan?.marksAt ?? state.marks?.[symbol] : state.marks?.[symbol];
-      out.set(s.id, withReviewMarks(state, s.id, evaluateSetup(s, bars, { cfg, marks, now, plan })));
+      out.set(s.id, evaluateSetup(s, bars, { cfg, marks, now, plan }));
     } catch (e) { out.set(s.id, { at: now, error: String(e?.message ?? e) }); }
   }
   return out;
