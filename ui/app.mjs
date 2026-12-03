@@ -7,8 +7,10 @@ import { coach, digest, weeks } from '../core/digest.mjs';
 import { filterReport } from '../core/postmortem.mjs';
 import { closeManual, deletePast, fredCharts, fredSummary, fredSymbols, isClosed, savePast } from '../core/fred.mjs';
 import { analyzePast, applyMiss, pickPast } from '../core/miss.mjs';
+import { applyInstant, pickInstant, runInstant } from '../core/instant.mjs';
 import { loadPosture } from '../core/regime.mjs';
 import { drawStats } from '../core/review.mjs';
+import { setReviewMarks } from '../core/reviewmarks.mjs';
 import { features, learn, ruleKey, ruleLabel } from '../core/reviewer.mjs';
 import { C, ago, drawCandles, fmt, hhmm, money, pct, tradeOverlay } from './charts.mjs';
 import { DESKS, createWorld } from './scene.mjs';
@@ -57,7 +59,7 @@ const world = createWorld($('#scene'), {
 });
 
 // Picks wall (north wall, B): interactive charts of the Screener's picks. Fred's marks save to state.marks.
-let pendingMarks = {}, marksTimer = 0, pastBusy = false;
+let pendingMarks = {}, pendingReview = {}, marksTimer = 0, pastBusy = false;
 const wall = createChartWall($('#chartwall'), {
   state: () => state, scan: () => scanMap,
   setMarks(sym, list) {
@@ -125,7 +127,16 @@ const wall = createChartWall($('#chartwall'), {
   onClose() { render(); },
 });
 // 覆盤牆 history viewer (ui/history.mjs): past setups and trades with a large chart. 覆盤評分 on a PMR trade opens its review form.
-const hist = createHistory({ state: () => state, onReview: id => open(`review:${id}`, 'reviews'), onClose: () => render() });
+// Review marks drawn in it (Fred 2026-12-03) go to state.reviewMarks[item id], saved like the Picks wall's marks (batched,
+// flushed through mutate on the fresh copy) and never into state.marks.
+const hist = createHistory({
+  state: () => state, onReview: id => open(`review:${id}`, 'reviews'), onClose: () => render(),
+  setReviewMarks(id, list) {
+    state.reviewMarks = { ...state.reviewMarks, [id]: list };
+    pendingReview[id] = list;
+    clearTimeout(marksTimer); marksTimer = setTimeout(flushMarks, sync.token ? 1500 : 250);
+  },
+});
 // 我平咗倉 (Fred, 2026-12-01: 「平倉掣可以咁做」): a native <dialog> for his close price (prefilled with the live price) and
 // minute (prefilled with now, local time) → closeManual on the fresh copy (invariant 4).
 const closeDlg = document.createElement('dialog');
@@ -159,11 +170,15 @@ closeDlg.addEventListener('submit', async e => {
   else closeDlg.querySelector('[data-err]').textContent = ok === false ? '平倉價 / 時間唔啱（時間要喺入場之後、唔可以喺未來）' : status.note;
 });
 async function flushMarks() {
-  const batch = pendingMarks;
-  pendingMarks = {};
-  if (!Object.keys(batch).length) return;
-  await mutate(s => { Object.assign(s.marks, batch); });
-  Object.assign(state.marks, pendingMarks); // edits made while saving stay visible until the next flush
+  const batch = pendingMarks, rb = pendingReview;
+  pendingMarks = {}; pendingReview = {};
+  if (!Object.keys(batch).length && !Object.keys(rb).length) return;
+  await mutate(s => { Object.assign(s.marks, batch); for (const [id, l] of Object.entries(rb)) setReviewMarks(s, id, l); });
+  keepPending(); // edits made while saving stay visible until the next flush
+}
+function keepPending() {
+  Object.assign(state.marks, pendingMarks);
+  if (Object.keys(pendingReview).length) state.reviewMarks = { ...state.reviewMarks, ...pendingReview };
 }
 function openWall(sym) {
   close();
@@ -241,9 +256,12 @@ async function refresh() {
     const now = Date.now(), willTrade = !store_ || status.takeover || mayTrade(state.lastCycle);
     const ps = willTrade ? pickPast(state, now) : null;
     const miss = ps && await analyzePast(state, ps, { now, exInfo: market.info });
+    // One item that closed since it was last graded gets its review / evaluation now (core/instant.mjs; never rejects).
+    const inst = willTrade ? await runInstant(state, pickInstant(state, now), { now }) : null;
     if (!store_) {
       state = withSmc(cycle(state, market, { by: 'browser' }), market, core);
       if (ps) applyMiss(state, ps.id, miss);
+      if (inst) applyInstant(state, inst);
       LS.set('asd_state', persistable(state));
       status.source = '本機 paper（呢個瀏覽器）'; status.role = 'off';
       return;
@@ -257,6 +275,7 @@ async function refresh() {
         const next = withSmc(cycle(n, market, { by: 'browser' }), market, core);
         next.lastCycle = { ...next.lastCycle, dev: sync.dev, name: sync.name };
         if (ps) applyMiss(next, ps.id, miss); // on the fresh copy: a setup deleted meanwhile is left alone
+        if (inst) applyInstant(next, inst);
         return persistable(next);
       });
       state = normalize(res.state);
@@ -268,7 +287,7 @@ async function refresh() {
     status.note = e.message;
   } finally {
     busy = false;
-    Object.assign(state.marks, pendingMarks);
+    keepPending();
     render();
     if (again) { again = false; setTimeout(refresh, 0); }
   }

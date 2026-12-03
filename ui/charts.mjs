@@ -1,6 +1,7 @@
 // Candle charts on a 2D canvas (panels and wall textures).
 // Inter for Latin and digits, then a Traditional Chinese face (canvas text falls back per glyph).
 import { FIB, fibLevel } from '../core/reviewer.mjs';
+import { HTF_LABEL, htfLevels } from '../core/levels.mjs';
 export const FONT = '"Inter", "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif';
 export const C = { bg: '#0b1120', grid: 'rgba(120,150,210,.12)', text: '#9fb1d4', up: '#34d399', down: '#f87171',
   entry: '#60a5fa', stop: '#f87171', target: '#34d399', zone: 'rgba(250,204,21,.18)', zoneEdge: 'rgba(250,204,21,.7)', boundary: '#c084fc' };
@@ -35,8 +36,19 @@ export const pct = n => Number.isFinite(n) ? `${n > 0 ? '+' : ''}${n.toFixed(2)}
 export const hhmm = t => new Date(t).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 export const ago = t => { const m = Math.round((Date.now() - t) / 60000); return m < 60 ? `${m} 分鐘` : m < 2880 ? `${Math.round(m / 60)} 粒鐘` : `${Math.round(m / 1440)} 日`; };
 
-// bars: [{t,start?,o,h,l,c}], lines: [{price,color,label,from?}], zones: [{lo,hi,from,to,color,label}]
-export function drawCandles(ctx, box, bars, { lines = [], zones = [], marks = [], title = '', font = 12, empty = '未有完成嘅 K 線' } = {}) {
+// 15m / 1h / 4h previous-candle High / Low (invariant 19), muted. wallLevels: levels from a wall chart's own bars (tf = their
+// interval; scanner bars carry `start`); at = a past moment (closed / Past items), else live: hidden when the last candle is stale (closes > 2 spans ago).
+export const HTF_COLOR = { m15: '#7f98b3', h1: '#b5935e', h4: '#a184c4' };
+const WALL_SPAN = { '1m': 6e4, '5m': 3e5, '15m': 9e5, '1h': 36e5 };
+export function wallLevels(bars, tf, at = null) {
+  try { if (localStorage.getItem('asd_htf') === 'false') return null; } catch { /* storage blocked: on */ }
+  const open = (bars ?? []).map(b => ({ ...b, t: b.start ?? b.t })), last = open.at(-1); // scanner bars: t = close, start = open; klines: t = open
+  if (!last || (at == null && last.t + 3 * WALL_SPAN[tf] < Date.now())) return null;
+  return htfLevels({ [tf]: open }, at ?? Date.now());
+}
+
+// bars: [{t,start?,o,h,l,c}], levels: htfLevels() result, lines: [{price,color,label,from?}], zones: [{lo,hi,from,to,color,label}]
+export function drawCandles(ctx, box, bars, { lines = [], zones = [], marks = [], levels = null, title = '', font = 12, empty = '未有完成嘅 K 線' } = {}) {
   const { x, y, w, h } = box;
   ctx.save();
   ctx.fillStyle = C.bg; ctx.fillRect(x, y, w, h);
@@ -80,6 +92,19 @@ export function drawCandles(ctx, box, bars, { lines = [], zones = [], marks = []
     ctx.fillStyle = l.color; ctx.fillRect(x + w - pad.r, yy - font * 0.65, pad.r, font * 1.3);
     ctx.fillStyle = '#0b1120'; ctx.fillText(`${l.label ?? ''} ${fmt(l.price)}`.trim(), x + w - pad.r + 3, yy + font * 0.35);
   }
+  // thin dotted muted lines; small labels at the right edge inside the plot, one column per timeframe (H above, L below the line)
+  ctx.font = `${font * 0.75}px ${FONT}`; ctx.textAlign = 'right'; ctx.lineWidth = 1;
+  Object.keys(HTF_COLOR).forEach((k, i) => {
+    const v = levels?.[k];
+    for (const [price, sd] of v ? [[v.h, 'H'], [v.l, 'L']] : []) {
+      const yy = Y(price);
+      if (!(yy >= y + pad.t && yy <= y + h - pad.b)) continue;
+      ctx.strokeStyle = ctx.fillStyle = HTF_COLOR[k]; ctx.setLineDash([2, 4]);
+      ctx.beginPath(); ctx.moveTo(x + pad.l, yy); ctx.lineTo(x + w - pad.r, yy); ctx.stroke(); ctx.setLineDash([]);
+      ctx.fillText(`${HTF_LABEL[k]} ${sd}`, x + w - pad.r - 4 - (2 - i) * font * 3.1, sd === 'H' ? yy - 3 : yy + font * 0.7);
+    }
+  });
+  ctx.textAlign = 'left'; ctx.font = `${font * 0.85}px ${FONT}`;
   for (const m of marks) {
     if (m.t < t0) continue;
     ctx.fillStyle = m.color; ctx.beginPath(); ctx.arc(X(m.t), Y(m.price), font * 0.35, 0, Math.PI * 2); ctx.fill();

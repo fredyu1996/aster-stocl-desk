@@ -5,7 +5,8 @@
 // marks use bars / marks known at the fill (no fill: at the setup's start); later bars only decide outcome and diagnosis.
 import { isClosed, walkPlan } from './fred.mjs';
 import { MIN } from './pmr.mjs';
-import { atr1h, hours, swings } from './review.mjs';
+import { htfLevels, levelsVs } from './levels.mjs';
+import { atr1h, fetchRange, hours, swings } from './review.mjs';
 import { economics } from './reviewer.mjs';
 
 const H = 60 * MIN, DAY = 24 * H;
@@ -151,8 +152,14 @@ export function evaluateSetup(setup, all = [], { cfg, marks = [], now = Date.now
   if (outcome === 'sl' && !partial && !codes.some(c => ['STOP_IN_LIQUIDITY', 'STOP_TOO_TIGHT_HUNT', 'TARGET_TOO_FAR'].includes(c)))
     add('CLEAN_LOSS', deepHunt ?? `乾淨輸 ${round(p.r, 2)}R：打 SL 之後 24 粒鐘冇掃完反彈去 TP`);
   if (gap) { codes.length = 0; notes.length = 0; notes.push('K 線未去到你平倉（後 24 粒鐘），冇診斷'); }
+  // 15m / 1h / 4h previous-candle High / Low known at the start (record only, core/levels.mjs): where the SL / TP sit.
+  // a level the setup recorded wins per timeframe; one it could not (null: bars short at record time) is recomputed
+  const calc = htfLevels(bars1m, start), levels = Object.fromEntries(Object.entries(calc).map(([k, v]) => [k, setup.levels?.[k] ?? v]));
+  const vs = levelsVs(setup, levels, atr);
+  if (vs.note) notes.push(vs.note);
   return { at: now, start, filled, fillAt: p.fillAt ?? null, fillType: p.fillType ?? null, fill: p.fill ?? null, outcome,
-    exitAt: p.exitAt ?? null, r: p.r ?? null, mae: p.mae ?? null, mfe: p.mfe ?? null, atr, partial, codes, notes };
+    exitAt: p.exitAt ?? null, r: p.r ?? null, mae: p.mae ?? null, mfe: p.mfe ?? null, atr, partial, codes, notes,
+    levels, slVsLevels: vs.slVsLevels, tpVsLevels: vs.tpVsLevels };
 }
 
 // Lessons per source: night = evaluations made in the last 24 h (tonight's run), rolling = setups seen in the last 30 d.
@@ -187,14 +194,45 @@ export function pickEval(state, now) {
   return (state?.setups ?? []).filter(s => !s.eval || s.eval.partial || (s.eval.error && now - s.seenAt < EVAL_WINDOW) || moved(s));
 }
 
+// One evaluation onto its setup: an error never replaces a good one (it stamps refreshFailedAt).
+export function mergeEval(s, e) {
+  if (e.error && s.eval && !s.eval.error) s.eval.refreshFailedAt = e.at;
+  else s.eval = e;
+}
+
 // On the fresh copy: evaluations by id (an error never replaces a good one; setups gone meanwhile are skipped), then lessons.
 export function mergeEvals(state, evals, now) {
-  for (const s of state.setups ?? []) {
-    const e = evals.get(s.id);
-    if (!e) continue;
-    if (e.error && s.eval && !s.eval.error) s.eval.refreshFailedAt = e.at;
-    else s.eval = e;
-  }
+  for (const s of state.setups ?? []) if (evals.has(s.id)) mergeEval(s, evals.get(s.id));
   state.lessons = lessons(state.setups ?? [], { now });
   return state;
+}
+
+const AFTER = 8 * DAY; // the 7-day walk plus the 24 h after a stop
+// Fred's plan / Past setup behind a fred setup.
+export const setupPlan = (state, s) => s.ref?.kind === 'past' ? state.fred?.past?.find(p => p.id === s.ref.id)
+  : s.source === 'fred' ? state.fred?.plans?.find(p => p.id === s.ref?.id) : null;
+// The bar source a setup is graded on: its trader's (SMC: cfg.smcSource, else cfg.pmrSource).
+export const setupSource = (s, cfg) => (s.source === 'smc' ? cfg.smcSource : cfg.pmrSource) === 'mark' ? 'mark' : 'trade';
+
+// Grades the setups of one symbol / bar source on one sequential fetch (the nightly evaluator per group, the instant pass at
+// close per setup, core/instant.mjs): from the earliest start − LOOKBACK up to start + 8 d (or Fred's real exit + 24 h), capped
+// at now. → Map id → evaluation; a failure is recorded per setup as { at, error }, never thrown.
+export async function evaluateGroup(state, cfg, symbol, source, items, { now = Date.now(), get } = {}) {
+  const out = new Map();
+  let bars = null, err = null;
+  try {
+    const starts = items.map(({ s, plan }) => startOf(s, plan)).filter(Number.isFinite);
+    const ends = items.map(({ s, plan }) => Math.max(startOf(s, plan) + AFTER, s.ref?.kind === 'plan' && isClosed(plan) ? plan.exitAt + DAY : -Infinity)).filter(Number.isFinite);
+    if (!starts.length) throw new Error('no start time');
+    bars = await fetchRange(symbol, Math.min(...starts) - LOOKBACK, Math.min(Math.max(...ends), now), { source, get });
+    if (!bars.length) throw new Error('no bars');
+  } catch (e) { err = String(e?.message ?? e); }
+  for (const { s, plan } of items) {
+    try {
+      if (err) throw new Error(err);
+      const marks = s.source === 'fred' ? plan?.marksAt ?? state.marks?.[symbol] : state.marks?.[symbol];
+      out.set(s.id, evaluateSetup(s, bars, { cfg, marks, now, plan }));
+    } catch (e) { out.set(s.id, { at: now, error: String(e?.message ?? e) }); }
+  }
+  return out;
 }
