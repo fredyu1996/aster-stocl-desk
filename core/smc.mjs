@@ -188,7 +188,7 @@ export function smcCycle(state, market, core, { now = market.t } = {}) {
     const r = runStep(h, D, T, { coins, fund, tick: T >= tickFrom });
     for (const x of r.closed) smc.trades.unshift({ ...smcTrade(x), market: null });
     // Setup log (record only): a recording bug must not stop the remaining steps or lastStep advancing.
-    try { recordSmc(state, r, T); } catch (e) { setupsError = String(e?.message ?? e).slice(0, 300); }
+    try { recordSmc(state, r, T, src); } catch (e) { setupsError = String(e?.message ?? e).slice(0, 300); }
     if (r.scan) {
       smc.scan = { t: T, cands: r.scan.cands };
       for (const c of r.scan.cands.filter(c => c.took || c.skip === 'TRADING_OFF' || /^MARK/.test(c.skip ?? '')))

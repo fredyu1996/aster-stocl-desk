@@ -7,6 +7,7 @@ import { coach, digest, weeks } from '../core/digest.mjs';
 import { filterReport } from '../core/postmortem.mjs';
 import { closeManual, deletePast, fredCharts, fredSummary, fredSymbols, isClosed, savePast } from '../core/fred.mjs';
 import { analyzePast, applyMiss, pickPast } from '../core/miss.mjs';
+import { applyInstant, pickInstant, runInstant } from '../core/instant.mjs';
 import { loadPosture } from '../core/regime.mjs';
 import { drawStats } from '../core/review.mjs';
 import { features, learn, ruleKey, ruleLabel } from '../core/reviewer.mjs';
@@ -241,9 +242,12 @@ async function refresh() {
     const now = Date.now(), willTrade = !store_ || status.takeover || mayTrade(state.lastCycle);
     const ps = willTrade ? pickPast(state, now) : null;
     const miss = ps && await analyzePast(state, ps, { now, exInfo: market.info });
+    // One item that closed since it was last graded gets its review / evaluation now (core/instant.mjs; never rejects).
+    const inst = willTrade ? await runInstant(state, pickInstant(state, now), { now }) : null;
     if (!store_) {
       state = withSmc(cycle(state, market, { by: 'browser' }), market, core);
       if (ps) applyMiss(state, ps.id, miss);
+      if (inst) applyInstant(state, inst);
       LS.set('asd_state', persistable(state));
       status.source = '本機 paper（呢個瀏覽器）'; status.role = 'off';
       return;
@@ -257,6 +261,7 @@ async function refresh() {
         const next = withSmc(cycle(n, market, { by: 'browser' }), market, core);
         next.lastCycle = { ...next.lastCycle, dev: sync.dev, name: sync.name };
         if (ps) applyMiss(next, ps.id, miss); // on the fresh copy: a setup deleted meanwhile is left alone
+        if (inst) applyInstant(next, inst);
         return persistable(next);
       });
       state = normalize(res.state);

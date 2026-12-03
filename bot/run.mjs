@@ -5,6 +5,7 @@ import { loadMarket } from '../core/aster.mjs';
 import { cycle, nearProposal, normalize, persistable } from '../core/desk.mjs';
 import { fredSymbols } from '../core/fred.mjs';
 import { LEARN_EVERY, fetchLearnSample } from '../core/learn.mjs';
+import { instantPass } from '../core/instant.mjs';
 import { analyzePast, applyMiss, pickPast } from '../core/miss.mjs';
 import { loadNews } from '../core/news.mjs';
 import { loadPosture } from '../core/regime.mjs';
@@ -41,8 +42,10 @@ async function step(prev) {
   // One of Fred's Past setups per cycle gets its miss report (record only; analyzePast never rejects).
   const ps = pickPast(base, now);
   if (ps) applyMiss(next, ps.id, await analyzePast(base, ps, { now, exInfo: market.info }));
-  // Fred's trade reviews run in the nightly evaluator (bot/evaluate.mjs), not here.
-  next.cloud = summary(next, Date.now() - now);
+  // At most one item that closed since it was last graded gets its review / evaluation now (core/instant.mjs; never rejects);
+  // the nightly evaluator (bot/evaluate.mjs) finalises them and computes the lessons.
+  const inst = await instantPass(base, next, { now });
+  next.cloud = { ...summary(next, Date.now() - now), instant: inst && { kind: inst.kind, id: inst.id, error: inst.result?.error ?? null, partial: inst.result?.partial ?? null } };
   return persistable(next);
 }
 
