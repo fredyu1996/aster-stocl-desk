@@ -7,7 +7,8 @@
 import { chartBars } from '../core/aster.mjs';
 import { HTF, HTF_LABEL, htfLevels } from '../core/levels.mjs';
 import { FIB, fibLevel } from '../core/reviewer.mjs';
-import { C, FONT, fmt } from './charts.mjs';
+import { C, FONT, HTF_COLOR, fmt } from './charts.mjs';
+export { HTF_COLOR };
 export const TFS = ['1m', '5m', '15m', '1h', '4h', '1d'];
 export const SPAN = { '1m': 6e4, '5m': 3e5, '15m': 9e5, '1h': 36e5, '4h': 144e5, '1d': 864e5 };
 export const PAST = '#c084fc', PAST_LABEL = { en: 'Past Entry', sl: 'Past SL', tp: 'Past Target' };
@@ -37,7 +38,6 @@ function niceStep(range, n) {
 const mergeBars = (a = [], b = []) => { const m = new Map(a.map(x => [x.t, x])); for (const x of b) m.set(x.t, x); return [...m.values()].sort((p, q) => p.t - q.t); };
 const cache = {};
 // 15m / 1h / 4h previous-candle High / Low (core/levels.mjs), muted, thin; toggled by the host (htfOn).
-export const HTF_COLOR = { m15: '#7f98b3', h1: '#b5935e', h4: '#a184c4' };
 export const HTF_LEGEND = '15m / 1h / 4h H·L = 上一支完成咗嘅 15m / 1h / 4h K 線嘅高位同低位（即時圖以而家計；覆盤以 setup 開始嗰刻計，即係當時睇到嘅）';
 // Legend of the 15m / 1h / 4h lines (shared by the Picks wall and the history viewer): colour swatches + the definition.
 export const htfLegend = () => `<span class="cw-legend" title="${HTF_LEGEND}">${Object.entries({ m15: '15m', h1: '1h', h4: '4h' })
