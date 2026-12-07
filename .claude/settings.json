@@ -65,6 +65,19 @@
           }
         ]
       }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/test-on-code-edit.mjs\"",
+            "timeout": 180,
+            "statusMessage": "npm test after code edit"
+          }
+        ]
+      }
     ]
   },
   "permissions": {
