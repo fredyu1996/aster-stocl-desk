@@ -6,6 +6,10 @@
 <title>Aster Stock Desk</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet">
+<script>
+// Phones open the 2D phone view (m.html, Fred 2026-12-06); ?3d=1 keeps the 3D room.
+if (!/[?&]3d=1/.test(location.search) && matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 600) location.replace('m.html');
+</script>
 <link rel="stylesheet" href="ui/styles.css">
 <script type="importmap">{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.149.0/build/three.module.js" } }</script>
 </head>
@@ -27,6 +31,7 @@
       <li><b>1</b> Screener 篩選 · <b>2</b> PMR Trader · <b>3</b> Reviewer 審核 · <b>4</b> 市場情報 · <b>5</b> 週報（結果、coach、postmortem）· <b>6</b> SMC Trader · <b>7</b> 回測 · <b>⚙</b> 設定</li>
       <li><b>B</b> 心水牆（北）：Screener 揀嘅股，chart 可以放大同畫標記 · <b>P</b> 交易直播（東）· <b>V</b> 覆盤牆（南）· <b>R</b> 規則 + 通訊（西）</li>
       <li>撳一張枱、一幅牆或者一張交易卡就打開佢 · <b>Esc</b> 關閉；乜都冇開嘅時候 <b>Esc</b> 定住視角（再按一次 Esc 解除）· <b>H</b> 開關呢個說明</li>
+      <li><b>手機</b>：開同一條 link 會自動去手機版（持倉 + 心水牆，只睇唔落單）；電腦都可以開 <a href="m.html">m.html</a></li>
       <li>頂部嘅<b>同步標籤</b>顯示邊個喺度交易緊共用戶口（雲端定呢個瀏覽器），撳佢打開 <b>☁ 同步</b></li>
     </ul>
     <p class="muted">只係 paper trade，唔會有單去到 Aster。撳任何地方開始。</p>
