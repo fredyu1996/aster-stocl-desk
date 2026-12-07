@@ -8,6 +8,7 @@
 
 - **本機：** `node tools/serve.mjs`，開 http://127.0.0.1:4180 。冇設 sync 時，瀏覽器自己行 $1,000 嘅本機 paper 帳戶（存喺 localStorage）。
 - **GitHub Pages：** repo Settings → Pages → Deploy from branch `main`、資料夾 `/`。開 `https://<user>.github.io/<repo>/`。部署後要 hard refresh。
+- **手機：** 用電話開同一條 link，會自動轉去手機版 `m.html`（冇 3D）。底部三個分頁：**持倉**（兩個 Trader 同你嘅 plan、live R、最近平倉）、**心水牆**（揀股、K 線圖、1m–1d、＋／− 放大縮細、Trader 畫嘅位同你嘅標記）、**同步**（第一次要填 data repo 同 token，同電腦版 ☁ Sync 一樣）。手機版只係睇：唔行 cycle、唔落單、唔會搶走雲端嘅交易權；畫標記、pin／skip、拒絕／照做、我平咗倉要用電腦。想喺手機開返 3D：`index.html?3d=1`。Safari「加至主畫面」就好似 app 咁開。
 
 | 操作 | 按鍵 |
 | --- | --- |

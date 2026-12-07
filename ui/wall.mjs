@@ -32,10 +32,10 @@ const MODE_HINT = {
   past: 'Past setup：跟住畫嘅 Entry / SL / Target 係已經過咗嘅 setup（紫色虛線），畫齊三條就自動存，唔計戰績，俾 agents 學點解佢哋冇入。P 轉返。',
 };
 
-const WHY = { fred: '你嘅 plan', held: '持倉中', pinned: '★ 你 pin 咗', smc: 'SMC setup', setup: 'PMR setup', volume: '成交額' };
+export const WHY = { fred: '你嘅 plan', held: '持倉中', pinned: '★ 你 pin 咗', smc: 'SMC setup', setup: 'PMR setup', volume: '成交額' };
 
 // PMR levels and the Trader's live order / position for this symbol (read-only): the Picks wall's chart overlay (G).
-function traderLayer(wall, sym) {
+export function traderLayer(wall, sym) {
   if (!wall.layerOn()) return { zones: [], lines: [] };
   const s = wall.api.scan()[sym], st = wall.api.state(), zones = [], lines = [];
   if (s?.anchor) {
