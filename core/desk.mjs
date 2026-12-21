@@ -169,7 +169,7 @@ export function equityOf(state) {
 }
 
 // One cycle: scan → manage orders/positions → review new proposals → grade → learn. `market` comes from loadMarket().
-export function cycle(input, market, { now = market.t, by = 'cloud', makeScanner = (symbol, series, opts) => new Scanner(symbol, series, opts) } = {}) {
+export function cycle(input, market, { now = market.t, by = 'cloud', makeScanner = (symbol, series, opts) => new Scanner(symbol, series, opts), evidence = true } = {}) {
   const state = normalize(structuredClone(input));
   const cfg = state.cfg;
   const { universe, bars, book, funding } = market;
@@ -266,7 +266,43 @@ export function cycle(input, market, { now = market.t, by = 'cloud', makeScanner
   for (const [id, t] of Object.entries(state.seen)) if (t < now - 7 * 24 * 60 * MIN) delete state.seen[id];
   state.decisions = state.decisions.slice(0, 200);
   state.lastCycle = { t: now, by, watch: universe.watch.length };
+  // R74 fill evidence (Ruby's research bridge): record only, after every decision / fill / exit of the cycle; nothing reads it.
+  // A recorder failure never aborts the cycle or the save.
+  if (evidence) {
+    try { recordEvidence(state, input, market, now); delete state.evidenceError; }
+    catch (e) { state.evidenceError = String(e?.message ?? e).slice(0, 300); }
+  }
   return state;
+}
+
+const num = v => Number.isFinite(v) ? v : null;
+const pick = (b, keys) => b ? Object.fromEntries(keys.map(k => [k, num(b[k])])) : null;
+// What the traded / mark 1m bars and the book said around a paper fill. Volumes sum the `span` traded 1m bars closing in
+// (end − span min, end] and are null unless all of them are loaded; the bars are whole minutes, so their volume can include
+// trades after the limit was touched. `tb` (core/aster.mjs k[10]) is taker-buy QUOTE volume. Missing data = null, never 0.
+// Shared with the SMC Trader (core/smc.mjs).
+export function fillEvidence(market, symbol, end, { span = 1, mark = null, now = market.t } = {}) {
+  const win = B => (B?.[symbol] ?? []).filter(b => b.t > end - span * MIN && b.t <= end);
+  const tr = win(market.tradeBars), sum = k => tr.length === span ? num(tr.reduce((a, b) => a + b[k], 0)) : null;
+  const tradeBar = pick(tr.find(b => b.t === end), ['o', 'h', 'l', 'c', 'v', 'q', 'tb']), markBar = pick(win(mark).find(b => b.t === end), ['o', 'h', 'l', 'c']);
+  // shortcut: the cycle-time book stands in for the fill minute's (Aster has no historical book); upgrade if a per-minute book recorder is added.
+  const bk = market.book?.[symbol], bid = num(bk?.bid), ask = num(bk?.ask);
+  return { cycleAt: now, barEnd: end, tradeVolume: sum('v'), tradeQuoteVolume: sum('q'), tradeTakerBuyQuote: sum('tb'),
+    tradePrice: tradeBar?.c ?? null, markPrice: markBar?.c ?? null, tradeBar, markBar,
+    book: bk ? { bid, ask, t: num(bk.t) } : null, spreadPct: bid > 0 && ask > 0 ? (ask - bid) / ((ask + bid) / 2) * 100 : null,
+    markAtCycle: num(market.funding?.[symbol]?.mark) };
+}
+
+// New fills (id not in the input) get `paperEvidence`; trades closed this cycle get `exitEvidence` and `paperExits` (one leg).
+function recordEvidence(state, input, market, now) {
+  const had = new Set([...(input?.positions ?? []), ...(input?.trades ?? [])].map(p => p.id)), closed = new Set((input?.trades ?? []).map(t => t.id));
+  const mark = market.pmrSource === 'mark' ? market.bars : null;
+  for (const p of [...state.positions, ...state.trades]) if (!had.has(p.id) && !p.paperEvidence)
+    p.paperEvidence = { ...fillEvidence(market, p.symbol, p.entryAt, { mark, now }), source: market.pmrSource ?? null, fillPrice: p.entry, requested: p.qty };
+  for (const t of state.trades) if (!closed.has(t.id) && !t.exitEvidence) {
+    t.exitEvidence = { ...fillEvidence(market, t.symbol, t.exitAt, { mark, now }), exitPrice: t.exit };
+    t.paperExits = [[t.exitAt, t.exit, t.reason, t.qty]];
+  }
 }
 
 // Fred overrides a Reviewer decline from the Picks wall (2026-11-29: 「拒絕 reviewer 拒絕既單」): the declined proposal is sized at
