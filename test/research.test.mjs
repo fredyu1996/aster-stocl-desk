@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { exportLocal } from '../bot/research.mjs';
 import { DATA_FILES, buildExport, exportResearch, gitBlobSha } from '../core/research.mjs';
 
@@ -62,7 +64,7 @@ test('research export: layout, rows by day, evidence passed through untouched', 
   assert.deepEqual(json(files, `${day1}/decisions.json`).map(d => d.id), ['AAPLUSDT-1']);
   assert.equal(json(files, `${day1}/signals.json`).length, 3);
   const acc = json(files, `${day2}/accounts.json`);
-  assert.deepEqual(acc, [{ at: D2 + 5000, run: '42', pmr: { equity: 1005, cash: 1005, open: 0, pending: 0 }, smc: { equity: 505, cash: 500, open: 0, pending: 0 } }]);
+  assert.deepEqual(acc, [{ at: D2 + 5000, stateBlobSha: sha, run: '42', pmr: { equity: 1005, cash: 1005, open: 0, pending: 0 }, smc: { equity: 505, cash: 500, open: 0, pending: 0 } }]);
   assert.deepEqual(json(files, `${day1}/accounts.json`), []);
   const man = json(files, `${day2}/manifest.json`), run = man.runs[0];
   assert.equal(man.runs.length, 1);
@@ -188,5 +190,84 @@ test('research writer: creates the branch, then parented commits without force; 
   assert.ok(g.writes.every(w => !w.path.includes('stocks-state') && !String(w.data?.ref ?? '').includes('stocks-state')));
   g.reject = 5;
   await assert.rejects(exportResearch({ ...st2, lastCycle: { t: D2 + 99_000 } }, opts), /422/);
-  await assert.rejects(exportResearch(st, { ...opts, branch: 'stocks-state' }), /stocks-state/);
+  await assert.rejects(exportResearch(st, { ...opts, branch: 'stocks-state' }), /live state branch/);
+});
+
+test('research writer: refuses stocks-state and the configured live branch before any request (F1)', async () => {
+  let calls = 0;
+  const fetchImpl = async () => { calls++; throw new Error('no request expected'); };
+  await assert.rejects(exportResearch(fixture(), { token: 'x', repo: 'o/data', branch: 'stocks-state', liveBranch: 'custom', fetchImpl }), /live state branch/);
+  await assert.rejects(exportResearch(fixture(), { token: 'x', repo: 'o/data', branch: 'custom', liveBranch: 'custom', fetchImpl }), /live state branch/);
+  assert.equal(calls, 0);
+});
+
+test('research CLI: a failure prints a fixed line, never error text quoting the state (F2)', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'research-cli-'));
+  try {
+    await writeFile(join(dir, 'state.json'), '{"acct": SECRET_BAL_1234}');
+    const r = spawnSync(process.execPath, [fileURLToPath(new URL('../bot/research.mjs', import.meta.url))],
+      { env: { ...process.env, STATE_IN: join(dir, 'state.json'), RESEARCH_OUT: join(dir, 'out') }, encoding: 'utf8' });
+    assert.equal(r.status, 1);
+    assert.ok(!(r.stdout + r.stderr).includes('SECRET_BAL'), 'private text leaked');
+    assert.equal(r.stderr.trim(), 'research: failed (SyntaxError)');
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('research export: an older state never regresses a newer export (F3)', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'research-'));
+  try {
+    const old = fixture(), st2 = fixture();
+    st2.setups.find(s => s.id === 'pmr|AMDUSDT|7|8').eval = { outcome: 'sl', r: -1 };
+    st2.lastCycle.t = D2 + 9000;
+    await exportLocal(st2, dir, { now: 2 });
+    await exportLocal(old, dir, { now: 3 }); // read before st2 was exported, written after it
+    const rd = async p => JSON.parse(await readFile(join(dir, p), 'utf8'));
+    assert.equal((await rd('snapshots/2026-12-19/stock-desk-state.json')).lastCycle.t, D2 + 9000);
+    assert.equal((await rd('latest.json')).source.stateAt, D2 + 9000);
+    assert.equal((await rd(`${day2}/signals.json`)).find(s => s.id === 'pmr|AMDUSDT|7|8').eval.outcome, 'sl');
+    assert.equal((await rd(`${day2}/missed.json`)).find(m => m.key === 'setup|pmr|AMDUSDT|7|8').outcome, 'sl');
+    assert.equal((await rd(`${day2}/manifest.json`)).runs.length, 1);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('research writer: a 422 retry re-reads the live state (F3)', async () => {
+  const g = fakeGithub(), opts = { token: 'x', repo: 'o/data', branch: 'ruby-research', fetchImpl: g.fetchImpl };
+  const st3 = fixture(); st3.lastCycle.t = D2 + 20_000;
+  let reloads = 0;
+  await exportResearch(fixture(), opts);
+  const st2 = fixture(); st2.lastCycle.t = D2 + 9000;
+  g.reject = 1; // a concurrent run moved the ref: the retry must export the state as it is now, not st2
+  await exportResearch(st2, { ...opts, reload: async () => (reloads++, { state: st3, ref: 'c3' }) });
+  assert.equal(reloads, 1);
+  const tree = g.objs[g.objs[g.refs['ruby-research']].tree.sha].tree, blob = p => JSON.parse(Buffer.from(g.objs[tree.find(e => e.path === p).sha].content, 'base64').toString());
+  assert.equal(blob('snapshots/2026-12-19/stock-desk-state.json').lastCycle.t, D2 + 20_000);
+  assert.equal(blob('latest.json').source.sourceRef, 'c3');
+});
+
+test('research export: an SMC entry that evicted its own candidate resolves the earlier missed row (F4)', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'research-'));
+  try {
+    const cand = { id: 'smc|AMDUSDT|S|9|10', key: 'smc|AMDUSDT|S|9|10', source: 'smc', symbol: 'AMDUSDT', direction: -1, entry: 9, stop: 10, target: 7, seenAt: D1, skip: 'NO_ROOM', eval: { outcome: 'tp', r: 2 } };
+    await exportLocal({ setups: [cand], lastCycle: { t: D1 + 1 } }, dir, { now: 1 });
+    const rd = async p => JSON.parse(await readFile(join(dir, p), 'utf8'));
+    assert.deepEqual((await rd(`${day1}/missed.json`)).map(m => m.key), ['setup|smc|AMDUSDT|S|9|10']);
+    const entry = { id: 'smc|AMDUSDT|7', key: cand.key, source: 'smc', symbol: 'AMDUSDT', direction: -1, entry: 9, stop: 10, target: 7, seenAt: D2, ref: { kind: 'trade', id: 'smc|AMDUSDT|7' } };
+    await exportLocal({ setups: [entry], lastCycle: { t: D2 + 1 } }, dir, { now: 2 }); // candidate capped away, day1 has no current rows
+    assert.deepEqual(await rd(`${day1}/missed.json`), []);
+    assert.equal((await rd(`${day1}/signals.json`)).length, 1);
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test('research export: account snapshots keyed by state, not cycle time (F5)', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'research-'));
+  try {
+    const a = fixture(), b = fixture();
+    b.acct.balance = 999; // same lastCycle.t, different state
+    await exportLocal(a, dir, { now: 1 });
+    await exportLocal(b, dir, { now: 2 });
+    assert.equal((await exportLocal(b, dir, { now: 3 })).files, 0); // same state again: nothing changes
+    const acc = JSON.parse(await readFile(join(dir, `${day2}/accounts.json`), 'utf8'));
+    assert.deepEqual(acc.map(r => [r.at, r.pmr.cash, r.stateBlobSha]).sort((x, y) => x[1] - y[1]),
+      [[D2 + 5000, 999, gitBlobSha(JSON.stringify(b))], [D2 + 5000, 1005, gitBlobSha(JSON.stringify(a))]]);
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });

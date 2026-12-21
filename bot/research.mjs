@@ -24,19 +24,29 @@ export async function exportLocal(state, dir, { now = Date.now() } = {}) {
 
 const counts = state => Object.entries(stateRows(state).rows).map(([f, r]) => `${f.replace('.json', '')} ${r.length}`).join(', ');
 
+const usage = m => Object.assign(new Error(m), { usage: true });
+
 if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
   const env = process.env;
-  if (env.STATE_IN) {
-    if (!env.RESEARCH_OUT) throw new Error('Set RESEARCH_OUT (a directory) with STATE_IN.');
-    const state = JSON.parse(await readFile(env.STATE_IN, 'utf8'));
-    const r = await exportLocal(state, env.RESEARCH_OUT);
-    console.log(`research (local): rows ${counts(state)}; ${r.files} of ${r.total} files written`);
-  } else {
-    if (!env.DATA_TOKEN) throw new Error('Set DATA_TOKEN (fine-grained token, Contents read/write on the data repo only).');
-    const repo = env.DATA_REPO || 'fredyu1996/aster-desk-data', live = env.DATA_BRANCH || 'stocks-state', branch = env.RESEARCH_BRANCH || 'ruby-research';
-    const { state, ref } = await store({ token: env.DATA_TOKEN, repo, branch: live }).read();
-    if (!state) throw new Error('no state on the data branch');
-    const r = await exportResearch(state, { token: env.DATA_TOKEN, repo, branch, liveBranch: live, sourceRef: ref });
-    console.log(`research: rows ${counts(state)}; ${r.files} files changed; ${r.files ? `commit ${r.sha}` : 'no commit'}`);
+  try {
+    if (env.STATE_IN) {
+      if (!env.RESEARCH_OUT) throw usage('Set RESEARCH_OUT (a directory) with STATE_IN.');
+      const state = JSON.parse(await readFile(env.STATE_IN, 'utf8'));
+      const r = await exportLocal(state, env.RESEARCH_OUT);
+      console.log(`research (local): rows ${counts(state)}; ${r.files} of ${r.total} files written`);
+    } else {
+      if (!env.DATA_TOKEN) throw usage('Set DATA_TOKEN (fine-grained token, Contents read/write on the data repo only).');
+      const repo = env.DATA_REPO || 'fredyu1996/aster-desk-data', live = env.DATA_BRANCH || 'stocks-state', branch = env.RESEARCH_BRANCH || 'ruby-research';
+      const reload = () => store({ token: env.DATA_TOKEN, repo, branch: live }).read();
+      const { state, ref } = await reload();
+      if (!state) throw usage('no state on the data branch');
+      const r = await exportResearch(state, { token: env.DATA_TOKEN, repo, branch, liveBranch: live, sourceRef: ref, reload });
+      console.log(`research: rows ${counts(state)}; ${r.files} files changed; ${r.files ? `commit ${r.sha}` : 'no commit'}`);
+    }
+  } catch (e) {
+    // Public Actions logs: never print error text, it can quote the private state (Node's JSON.parse quotes its input).
+    const http = /HTTP (\d+)$/.exec(e?.message ?? '')?.[1];
+    console.error(e?.usage ? `research: ${e.message}` : `research: failed (${e?.name ?? 'Error'}${http ? `, HTTP ${http}` : ''})`);
+    process.exitCode = 1;
   }
 }
