@@ -20,7 +20,7 @@ const SPEC = {
   'decisions.json': { key: r => (r.model === 'smc' ? `smc|${r.symbol}|${r.side}|${r.t}|${r.status}` : `pmr|${r.id}|${r.t}|${r.status}`), at: r => r.t },
   'signals.json': { key: r => r.id, at: r => r.seenAt },
   'missed.json': { key: r => r.key, at: r => r.t },
-  'accounts.json': { key: r => String(r.at), at: r => r.at },
+  'accounts.json': { key: r => r.stateBlobSha ?? String(r.at), at: r => r.at },
 };
 
 // Missed (README): declined / no-fill decisions, and setups not traded as of this export. `drop` = keys the live state now
@@ -67,17 +67,17 @@ const stateAtOf = state => state.lastCycle?.t ?? state.cloud?.t ?? Date.now(); /
 
 // Rows the live state gives per file (unmerged), plus the account snapshot and the keys to drop from missed.json.
 export function stateRows(state) {
-  const at = stateAtOf(state), smc = state.smc ?? {};
+  const at = stateAtOf(state), smc = state.smc ?? {}, sha = gitBlobSha(JSON.stringify(state));
   const m = missed(state);
   return {
-    at, drop: m.drop,
+    at, sha, drop: m.drop,
     rows: {
       'pmr_trades.json': state.trades ?? [],
       'smc_trades.json': smc.trades ?? [],
       'decisions.json': [...(state.decisions ?? []).map(d => ({ model: 'pmr', ...d })), ...(smc.decisions ?? []).map(d => ({ model: 'smc', ...d }))],
       'signals.json': state.setups ?? [],
       'missed.json': m.rows,
-      'accounts.json': [{ at, run: state.cloud?.run ?? null,
+      'accounts.json': [{ at, stateBlobSha: sha, run: state.cloud?.run ?? null,
         pmr: state.acct ? { equity: equityOf({ positions: [], ...state }), cash: state.acct.balance ?? null, open: (state.positions ?? []).length, pending: (state.orders ?? []).length } : null,
         smc: smc.acct ? { equity: smc.equity ?? null, cash: smc.acct.cash ?? null, open: Object.keys(smc.acct.pos ?? {}).length, pending: 0 } : null }],
     },
@@ -101,21 +101,28 @@ export function coverage(state) {
 // `read(path)` → string | null, upserted by key, rows the live state capped away kept), its manifest when a data file
 // changed or this run is recorded there, `latest.json` (this run's record), the day's state snapshot and README.md.
 // A state already exported (same blob sha as latest.json) adds no run record. Writers skip files whose content is unchanged.
+// A state older than the last export (`stale`: a concurrent run exported a newer one first) regresses nothing: it only adds
+// rows the branch lacks, and writes no run record, no latest.json and no snapshot over a newer one.
 export async function buildExport(state, read, { sourceRef = null, now = Date.now() } = {}) {
-  const { at, drop, rows } = stateRows(state), files = new Map(), days = new Map();
-  const stateJson = JSON.stringify(state), blobSha = gitBlobSha(stateJson);
-  const prev = JSON.parse(await read('latest.json') ?? 'null');
-  const run = prev?.source?.stateBlobSha === blobSha ? null : {
+  const { at, sha: blobSha, drop, rows } = stateRows(state), files = new Map(), days = new Map();
+  const prev = JSON.parse(await read('latest.json') ?? 'null'), stale = prev?.source?.stateAt > at;
+  const run = stale || prev?.source?.stateBlobSha === blobSha ? null : {
     exportedAt: now, prevExportedAt: prev?.exportedAt ?? null, prevStateAt: prev?.source?.stateAt ?? null,
     source: { stateBlobSha: blobSha, sourceRef, cloudRun: state.cloud?.run ?? null, cloudT: state.cloud?.t ?? null, stateAt: at },
     cfg: Object.fromEntries(CFG_KEYS.map(k => [k, state.cfg?.[k] ?? null])), coverage: coverage(state) };
+  const touch = d => days.get(d) ?? days.set(d, Object.fromEntries(DATA_FILES.map(x => [x, []]))).get(d);
   for (const [f, list] of Object.entries(rows))
     for (const r of list) {
       const t = SPEC[f].at(r);
-      if (!Number.isFinite(t)) continue;
-      const d = dayOf(t);
-      days.set(d, days.get(d) ?? Object.fromEntries(DATA_FILES.map(x => [x, []])));
-      days.get(d)[f].push(r);
+      if (Number.isFinite(t)) touch(dayOf(t))[f].push(r);
+    }
+  // An SMC entry (new since the last export) whose own candidate the capped log evicted: drop the candidate's missed row in
+  // its day file. shortcut: looks back 7 days from the entry only, widen if candidates outlive that in the log.
+  const ids = new Set((state.setups ?? []).map(s => s.id)), since = prev?.source?.stateAt ?? -Infinity;
+  for (const s of state.setups ?? []) if (s.source === 'smc' && s.ref?.kind === 'trade' && s.key && !ids.has(s.key) && s.seenAt > since)
+    for (let k = 0; k < 7; k++) {
+      const d = dayOf(s.seenAt - k * 86_400_000);
+      if (JSON.parse(await read(`days/${d}/missed.json`) ?? '[]').some(r => r.key === `setup|${s.key}`)) { drop.add(`setup|${s.key}`); touch(d); break; }
     }
   for (const [d, byFile] of [...days].sort()) {
     const dir = `days/${d}`, counts = {}, sums = {}, here = run && d === dayOf(at);
@@ -123,8 +130,8 @@ export async function buildExport(state, read, { sourceRef = null, now = Date.no
     for (const f of DATA_FILES) {
       const { key, at: t } = SPEC[f], old = await read(`${dir}/${f}`);
       const m = new Map((old ? JSON.parse(old) : []).map(r => [key(r), r]));
-      if (f === 'missed.json') for (const k of drop) m.delete(k);
-      for (const r of byFile[f]) m.set(key(r), r);
+      if (f === 'missed.json' && !stale) for (const k of drop) m.delete(k);
+      for (const r of byFile[f]) if (!stale || !m.has(key(r))) m.set(key(r), r);
       const out = [...m.entries()].sort(([ka, a], [kb, b]) => t(a) - t(b) || (ka < kb ? -1 : ka > kb ? 1 : 0)).map(([, r]) => r);
       const content = pretty(out);
       files.set(`${dir}/${f}`, content);
@@ -138,17 +145,19 @@ export async function buildExport(state, read, { sourceRef = null, now = Date.no
   }
   if (run) files.set('latest.json', pretty(run));
   // source_sha (added last, nothing else altered) = blob sha of the live state, reported by R74 bridge.py as evidence.
-  files.set(`snapshots/${dayOf(at)}/stock-desk-state.json`, JSON.stringify({ ...state, source_sha: blobSha }));
+  const snap = `snapshots/${dayOf(at)}/stock-desk-state.json`, old = stale && JSON.parse(await read(snap) ?? 'null');
+  if (!(old && stateAtOf(old) > at)) files.set(snap, JSON.stringify({ ...state, source_sha: blobSha }));
   files.set('README.md', README);
   return files;
 }
 
 // Git Data API writer for the research branch: blobs (changed files only) → tree on base_tree → commit with the previous head
 // as parent → PATCH ref with force: false (created when the ref 404s). A rejected update (422: another export moved the ref)
-// re-reads the head and rebuilds from it, ≤ `tries` times. Never writes `liveBranch`.
+// re-reads the head and the live state (`reload` → { state, ref }) and rebuilds, ≤ `tries` times. Never writes `stocks-state`
+// or `liveBranch`.
 export async function exportResearch(state, { token, repo, branch = 'ruby-research', liveBranch = 'stocks-state', sourceRef = null, tries = 3, now = Date.now(),
-  message = 'research export', fetchImpl = globalThis.fetch } = {}) {
-  if (!branch || branch === liveBranch) throw new Error(`research branch must not be the live state branch (${liveBranch})`);
+  message = 'research export', fetchImpl = globalThis.fetch, reload = null } = {}) {
+  if (!branch || branch === 'stocks-state' || branch === liveBranch) throw new Error('research branch must not be the live state branch');
   const api = async (method, url, body) => {
     const res = await fetchImpl(`https://api.github.com/repos/${repo}${url}`, {
       method, body: body && JSON.stringify(body), signal: AbortSignal.timeout(30_000), cache: 'no-store',
@@ -160,6 +169,7 @@ export async function exportResearch(state, { token, repo, branch = 'ruby-resear
     return res.status === 204 ? {} : res.json();
   };
   for (let i = 1; ; i++) {
+    if (i > 1 && reload) { ({ state, ref: sourceRef } = await reload()); if (!state) throw new Error('no state on the data branch'); }
     const head = (await api('GET', `/git/ref/heads/${branch}`))?.object.sha ?? null;
     const baseTree = head ? (await api('GET', `/git/commits/${head}`)).tree.sha : null;
     const tree = new Map(baseTree ? (await api('GET', `/git/trees/${baseTree}?recursive=1`)).tree.filter(e => e.type !== 'tree').map(e => [e.path, e.sha]) : []);
@@ -193,6 +203,8 @@ All times are UTC epoch milliseconds; days are UTC.
   added top-level field \`source_sha\` (git blob sha of the live state on \`stocks-state\`; R74 \`bridge.py\` reports it).
   Earlier versions of the day are in git history.
 - \`latest.json\` — the last export's run record (see \`manifest.json\` \`runs\`).
+- An export whose state is older than \`latest.json\`'s (a concurrent run exported a newer one first) only adds rows missing
+  here; it replaces no row, snapshot or \`latest.json\` and records no run.
 
 ## Caps of the live state (rows past a cap are dropped there, but stay here once exported)
 
@@ -211,7 +223,7 @@ All times are UTC epoch milliseconds; days are UTC.
 | \`decisions.json\` | \`t\` | PMR \`pmr|id|t|status\`, SMC \`smc|symbol|side|t|status\` | Both traders' decisions as in the state, plus \`model\` = \`pmr\` / \`smc\`. PMR \`status\`: \`Approved\`, \`Declined\`, \`No fill\` (approved limit cancelled unfilled); a decline Fred overrode turns \`Approved\` (\`reason: FRED_OVERRIDE\`), so both rows can appear. SMC \`status\`: \`Entered\`, \`Declined\`. |
 | \`signals.json\` | \`seenAt\` | \`id\` | The setup log (\`state.setups\`) as in the state: \`source\` pmr / smc / fred, symbol, direction, zone, entry, stop, target, seenAt, \`ref\`, \`proposal\`, \`entered\`, \`skip\`, \`eval\` (graded later; the latest copy wins), levels. |
 | \`missed.json\` | \`t\` | \`key\` | Derived, see below. |
-| \`accounts.json\` | \`at\` | \`at\` | One snapshot per exported state: \`{ at, run, pmr: { equity, cash, open, pending }, smc: { equity, cash, open, pending } }\`. \`at\` = the state's last cycle time; PMR equity = cash + open P&L at the last mark − funding; the SMC Trader enters at market, so its \`pending\` is always 0. |
+| \`accounts.json\` | \`at\` | \`stateBlobSha\` | One snapshot per exported state: \`{ at, stateBlobSha, run, pmr: { equity, cash, open, pending }, smc: { equity, cash, open, pending } }\`. \`at\` = the state's last cycle time; PMR equity = cash + open P&L at the last mark − funding; the SMC Trader enters at market, so its \`pending\` is always 0. |
 | \`manifest.json\` | — | — | Rewritten when a data file of the day changed: \`{ day, updatedBy (stateBlobSha of the export that wrote it), counts, sha256 }\` per data file, and \`runs\` = the run records of the exports whose state time falls on this day. Run record: \`{ exportedAt, prevExportedAt, prevStateAt, source: { stateBlobSha, sourceRef (stocks-state commit; null in local runs), cloudRun, cloudT, stateAt }, cfg: { pmrPreset, pmrSource, smcSource, collect, riskPct, maxOpen, minNetRR, fee, slip, smcScope }, coverage: { pmr_trades, smc_trades, pmr_decisions, smc_decisions, setups_pmr, setups_smc, setups_fred, events: { n, oldest, newest } } }\` (coverage = what the live state still held). A state already exported adds no run. |
 
 ## Joins
@@ -238,5 +250,6 @@ One row per missed opportunity, \`{ key, kind, class, model, id, symbol, side (L
   - SMC: an in-zone candidate never entered (\`why\` = its skip reason, else NOT_ENTERED). Most SMC skips live here:
     \`smc.decisions\` (so the SMC decision rows) hold only entries and TRADING_OFF / MARK vetoes.
   - Fred: a Past setup (\`PAST_SETUP\`, saved in hindsight) or a Coming plan cancelled without a fill (\`CANCELLED <reason>\`).
-  A setup traded after an export has its row removed by the next export.
+  A setup traded after an export has its row removed by the next export (an SMC candidate the live log capped away is
+  found through its entry setup's \`key\`, up to 7 days before the entry).
 `;
