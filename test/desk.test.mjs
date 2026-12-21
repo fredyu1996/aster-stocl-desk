@@ -567,6 +567,9 @@ test('R74: missing traded bars, mark bars, book or cycle mark give null evidence
   // traded bars loaded but not covering the fill minute; PMR on traded klines = no mark price
   const s3 = evRun(s1, bars(evPath), now, { tradeBars: { NVDAUSDT: [] }, pmrSource: 'trade' });
   assert.deepEqual([s3.trades[0].paperEvidence.tradeVolume, s3.trades[0].paperEvidence.markPrice, s3.trades[0].paperEvidence.source], [null, null, 'trade']);
+  // a traded bar with a null volume (NaN after a JSON round trip) gives null, never a sum that counts it as 0
+  const s4 = evRun(s1, bars(evPath), now, { tradeBars: { NVDAUSDT: traded(bars(evPath)).map(b => ({ ...b, v: null })) } });
+  assert.deepEqual([s4.trades[0].paperEvidence.tradeVolume, s4.trades[0].paperEvidence.tradeQuoteVolume], [null, 700]);
 });
 
 test('R74: a position or trade from the input state is never re-stamped; a later close adds only the exit evidence', () => {

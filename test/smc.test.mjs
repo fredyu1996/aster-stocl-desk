@@ -174,6 +174,7 @@ test('R74: SMC entry evidence is captured when the position opens (latest closed
   const e = state.smc.acct.pos.NVDAUSDT.paperEvidence;
   assert.deepEqual([e.cycleAt, e.eventAt, e.barEnd, e.source, e.fillPrice, e.requested, e.tradeVolume5m, e.tradePrice, e.markPrice, e.markAtCycle],
     [openAt + 1000, openAt, gapEnd, 'trade', 100.1, 10, 10, 100, 100.02, 100.1]);
+  assert.equal(e.tradeVolume, e.tradeVolume5m, 'R74 bridge.py reads paperEvidence.tradeVolume');
   smcCycle(state, mk(end2 + 1000), core, { now: end2 + 1000 });
   assert.equal(core.h.seenAcct.pos.NVDAUSDT.paperEvidence, undefined, 'the core never sees the evidence');
   const t = state.smc.trades[0];
@@ -185,6 +186,7 @@ test('R74: SMC entry evidence is captured when the position opens (latest closed
   m.tradeBars = { NVDAUSDT: m.tradeBars.NVDAUSDT.filter(b => b.t !== gapEnd - MIN) };
   smcCycle(holey, m, evCore(openAt), { now: openAt + 1000 });
   assert.deepEqual([holey.smc.acct.pos.NVDAUSDT.paperEvidence.tradeVolume5m, holey.smc.acct.pos.NVDAUSDT.paperEvidence.tradePrice], [null, 100]);
+  assert.equal(holey.smc.acct.pos.NVDAUSDT.paperEvidence.tradeVolume, null);
 });
 
 test('R74: SMC evidence is record only (skipped, or saved evidence on acct.pos, changes nothing else); null when legs or bars are unknown', async () => {

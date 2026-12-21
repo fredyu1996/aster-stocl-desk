@@ -283,7 +283,7 @@ const pick = (b, keys) => b ? Object.fromEntries(keys.map(k => [k, num(b[k])])) 
 // Shared with the SMC Trader (core/smc.mjs).
 export function fillEvidence(market, symbol, end, { span = 1, mark = null, now = market.t } = {}) {
   const win = B => (B?.[symbol] ?? []).filter(b => b.t > end - span * MIN && b.t <= end);
-  const tr = win(market.tradeBars), sum = k => tr.length === span ? num(tr.reduce((a, b) => a + b[k], 0)) : null;
+  const tr = win(market.tradeBars), sum = k => tr.length === span && tr.every(b => Number.isFinite(b[k])) ? num(tr.reduce((a, b) => a + b[k], 0)) : null;
   const tradeBar = pick(tr.find(b => b.t === end), ['o', 'h', 'l', 'c', 'v', 'q', 'tb']), markBar = pick(win(mark).find(b => b.t === end), ['o', 'h', 'l', 'c']);
   // shortcut: the cycle-time book stands in for the fill minute's (Aster has no historical book); upgrade if a per-minute book recorder is added.
   const bk = market.book?.[symbol], bid = num(bk?.bid), ask = num(bk?.ask);

@@ -199,7 +199,8 @@ export function smcCycle(state, market, core, { now = market.t, evidence = true 
   const at5 = (s, eventAt) => {
     const C = D[s], T = Math.ceil(eventAt / M5) * M5, i = C ? nClosed(C.m5, M5, T) - 1 : -1, barEnd = i >= 0 ? C.m5[i][0] + M5 : T;
     const { tradeVolume, tradeQuoteVolume, tradeTakerBuyQuote, ...e } = fillEvidence(market, s, barEnd, { span: 5, mark, now });
-    return { ...e, eventAt, tradeVolume5m: tradeVolume, tradeQuoteVolume5m: tradeQuoteVolume, tradeTakerBuyQuote5m: tradeTakerBuyQuote };
+    // tradeVolume = the same 5m sum, under the name the R74 bridge reads for both traders.
+    return { ...e, eventAt, tradeVolume, tradeVolume5m: tradeVolume, tradeQuoteVolume5m: tradeQuoteVolume, tradeTakerBuyQuote5m: tradeTakerBuyQuote };
   };
   const legs = new Map(), key = (s, t) => `${s}|${t}`;
   const note = T => {
