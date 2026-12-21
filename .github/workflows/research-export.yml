@@ -1,0 +1,28 @@
+name: research export
+# Copies the paper desk's trades, decisions, setups, missed trades and account snapshots into the private data repo's
+# research branch (bot/research.mjs, normal history). Reads the live state only. Logs print counts and the commit sha only.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 */6 * * *'
+concurrency:
+  group: research-export
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test
+      - run: node bot/research.mjs
+        env:
+          DATA_TOKEN: ${{ secrets.DATA_TOKEN }}
+          DATA_REPO: ${{ vars.DATA_REPO || 'fredyu1996/aster-desk-data' }}
+          DATA_BRANCH: ${{ vars.DATA_BRANCH || 'stocks-state' }}
+          RESEARCH_BRANCH: ${{ vars.RESEARCH_BRANCH || 'ruby-research' }}
