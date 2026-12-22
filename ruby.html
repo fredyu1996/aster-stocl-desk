@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="zh-Hant-HK">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Ruby · Aster Stock Desk</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#091218;color:#e9f3f6;font:15px/1.6 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{width:min(1120px,93vw);margin:0 auto 44px}
+header,.line,.tools{display:flex;gap:12px;align-items:center;flex-wrap:wrap;justify-content:space-between}
+header{padding:19px 0;border-bottom:1px solid #293b44;letter-spacing:2px}
+header strong{color:#61e0cc}small,p,footer,th,summary{color:#a2bac4;font-size:13px}
+h1{margin:26px 0 2px;font-size:clamp(25px,4vw,34px);letter-spacing:.04em}
+h2{margin:0;font-size:19px}p{margin:4px 0 14px}
+label,select,button{cursor:pointer;font:inherit;color:#b7f6ec;background:#112b32;border:1px solid #2f5e63;border-radius:8px;padding:8px 13px;position:relative}
+input{position:absolute;inset:0;width:100%;opacity:0;cursor:pointer}label:focus-within,button:focus-visible{outline:2px solid white}
+button[aria-pressed=true]{color:#092329;background:#7de6d7}
+section{margin:22px 0}#cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+article,.panel{background:#111f29;border:1px solid #263943;border-radius:14px;padding:19px;overflow-wrap:anywhere}
+article{border-top:3px solid var(--ink)}article h2{color:var(--ink);font-size:22px}
+b.amount{font:600 28px/1.6 ui-monospace,monospace;letter-spacing:-1px}.pos{color:#63e0b3}.neg{color:#ff9387}
+hr{border:0;border-top:1px solid #2a414d;margin:12px 0}.pill{color:#ffcd81;font-size:13px}
+.scroll{overflow:auto}table{border-collapse:collapse;text-align:right;font-size:14px;width:100%;white-space:nowrap}
+td,th{padding:11px 9px;border-bottom:1px solid #283c47}th{font-weight:500}th:first-child,td:first-child{text-align:left}
+summary{cursor:pointer;padding:12px 0 0}.tools{justify-content:flex-start;gap:6px}#error{color:#ffb08f}
+#note{border-left:2px solid #71decb;padding:2px 12px;color:#c6dbe0}
+@media(max-width:740px){#cards{grid-template-columns:1fr}.panel,article{padding:15px}header{font-size:13px}.tools button{padding:6px 11px}small,p{font-size:13px}.scroll{margin-right:-12px}}
+</style>
+</head>
+<body>
+<main>
+<header><strong>RUBY　/　ASTER</strong><small>R77　 ·　PAPER ONLY</small></header>
+<div class="line"><div><h1>三組限價單比較</h1><p>美股正常時段　·　溫哥華時間（UTC−7）　·　金額以 USDT 計</p></div>
+<label>開啟本機帳簿<input type="file" id="file" accept=".json" aria-label="開啟本機帳簿"></label></div>
+<p id="error" role="alert"></p>
+<section id="empty" class="panel"><h2>選擇 R77 帳簿</h2><p>載入 R77_Book 或 R77_Replay 的 JSON 檔案。資料只在這個頁面讀取，關閉頁面即清除。請勿選取金鑰或完整工作站狀態。</p></section>
+<div id="view" hidden>
+<div class="line"><span class="pill" id="mode"></span><select aria-label="交易日" id="day"></select></div>
+<section id="cards"></section>
+<p id="note"></p>
+<section class="panel">
+<div class="line"><h2>當日委託及成交</h2><div id="pick" class="tools"></div></div>
+<p id="sub"></p><div class="scroll" id="orders"></div>
+<details><summary>查看各項篩選結果</summary><p id="screen"></p></details>
+</section>
+<section class="panel"><h2>截至所選日期累計</h2><div class="scroll" id="total"></div><p>每組獨立計算，三組結餘不可相加。延遲補算日會納入結餘並另行標記。</p></section>
+<section id="cloud" class="panel" hidden></section>
+<footer>收市後按分鐘 K 線模擬，無實盤訂單。活躍指訊號前 15 根一分鐘線每根都有成交。成交額按入場名義價值計算。回撤按分鐘標記價權益計算。淨額已計費用、退出成本及資金費。無法重建盤口排隊或保證成交。<br><span id="stamp"></span></footer>
+</div>
+</main>
+<script type="application/json" id="snapshot">null</script>
+<script>
+'use strict';
+const $=id=>document.getElementById(id), names=['Alpha','Beta','Gamma'],
+ rules=['首筆及補量均限 5 分鐘','活躍時首筆及補量可等 15 分鐘','首筆限 5 分鐘，活躍時餘量可等 15 分鐘'],
+ colors=['#77dacc','#b4b3ff','#ffcb80'];
+const money=(n,k=4)=>n.toFixed(k), delta=n=>(n>0?'+':'')+money(n),
+ time=t=>t?new Date(t).toLocaleTimeString('en-GB',{timeZone:'Etc/GMT+7',hour:'2-digit',minute:'2-digit'}):'—',
+ sum=(list,f)=>list.reduce((s,x)=>s+f(x),0);
+function el(parent,tag,value,cls){
+ const n=document.createElement(tag);if(value!=null)n.textContent=String(value);if(cls)n.className=cls;parent.append(n);return n;
+}
+function line(node,k,v,cls){let d=el(node,'div',null,'line');el(d,'small',k);el(d,'strong',v,cls)}
+function table(id,labels,rows){
+ const host=$(id);host.replaceChildren();const t=el(host,'table'),r=el(el(t,'thead'),'tr');
+ for(const l of labels)el(r,'th',l);
+ const body=el(t,'tbody');for(const row of rows){const tr=el(body,'tr');for(const x of row)el(tr,'td',x)}
+ if(!rows.length)el(host,'p','當日沒有通過篩選的委託。');
+}
+let book,selected='Alpha',cloud;
+const stats=orders=>{
+ const f=orders.filter(o=>o.position>0);
+ return [f.length,f.filter(o=>Date.parse(o.entry)-Date.parse(o.time)>300000).length,
+ sum(f,o=>Math.max(0,o.legs-1)),money(sum(f,o=>o.position)),money(sum(f,o=>o.fee)),delta(sum(f,o=>o.net))];
+};
+function draw(){
+ const i=Number($('day').value),d=book.days[i],ds=book.days.slice(0,i+1),late=ds.filter(z=>z.late).length;
+ $('mode').textContent=book.mode==='replay'?'歷史重播　／　不計入前瞻帳簿':'收市後模擬　／　第 '+(i+1)+' 日　·　延遲補算 '+late+' 日'+(d.late?'　·　當日為補算':'');
+ $('cards').replaceChildren();$('pick').replaceChildren();
+ names.forEach((m,j)=>{
+  const x=d.accounts[m],a=el($('cards'),'article');a.style.setProperty('--ink',colors[j]);
+  el(a,'h2',m);el(a,'p',rules[j]);el(a,'small','日終結餘');el(a,'br');el(a,'b',money(x.end),'amount');
+  line(a,'當日淨額',delta(x.net),x.net<0?'neg':'pos');el(a,'hr');
+  line(a,'有成交 / 已提交',x.filled+' / '+x.submitted);line(a,'入場成交額',stats(x.orders)[3]);
+  line(a,'當日最大回撤',money(x.drawdown)+'%');
+  let b=el($('pick'),'button',m);b.setAttribute('aria-pressed',String(m===selected));b.onclick=()=>{selected=m;draw()};
+ });
+ const diff=d.accounts.Beta.orders.filter(o=>o.position>0&&Date.parse(o.entry)-Date.parse(o.time)>300000);
+ $('note').textContent='Beta 第 5 分鐘後先首次成交 '+diff.length+' 單，合計淨額 '+delta(sum(diff,o=>o.net))+'。Gamma 補量 '+stats(d.accounts.Gamma.orders)[2]+' 次。';
+ const x=d.accounts[selected],s=stats(x.orders);
+ $('sub').textContent=selected+'　·　手續費 '+s[4]+'　·　資金費收支 '+delta(sum(x.orders,o=>o.funding||0))+'　·　可橫向捲動查看明細';
+ const labels={partial:'部分成交',full:'全部成交',busy:'同合約佔用',capacity:'名額已滿',expired:'到期',size:'數量不足',stop_cancel:'止損前取消',target_cancel:'目標前取消',basket:'同組',correlation:'相關性',used:'已使用',flat:'收市前平倉',stop:'止損',target:'目標'};
+ table('orders',['合約 / 型態','方向','訊號','首筆','補量次數','成交額','淨額','結果','最後退出','原因','提交額','費用'],
+ x.orders.map(o=>[o.symbol.replace(/USDT$/,'')+' · '+o.arm,o.side>0?'多':'空',time(o.time),time(o.entry),Math.max(0,(o.legs||1)-1),money(o.position),delta(o.net),labels[o.status]||o.status,o.position?time(o.until):'—',labels[o.reason]||o.reason||'—',money(o.submitted||0),money(o.fee||0)]));
+ const map=new Map();for(const o of d.screen)map.set(o.check,(map.get(o.check)||0)+1);
+ $('screen').textContent='候選 '+d.screen.length+'　'+[...map].map(([k,v])=>k+' '+v).join('　');
+ table('total',['組別','成交單數','第 5 分鐘後首筆','補量次數','入場成交額','手續費','淨額'],names.map(m=>[m,...stats(ds.flatMap(z=>z.accounts[m].orders))]));
+ $('stamp').textContent='產生時間 '+new Date(d.generated).toISOString().slice(0,16).replace('T',' ')+' UTC　·　設定 '+book.config.slice(0,12);
+ $('cloud').hidden=!cloud;
+ if(cloud){
+  let c=$('cloud');c.replaceChildren();el(c,'h2','原有 Desk　·　獨立快照');
+  el(c,'p','匯出 '+cloud.export+'（溫哥華）　·　Cloud #'+cloud.run+'　·　與上一批相隔 '+cloud.gap+'。快照時間與重播不同。');
+  for(const m of ['pmr','smc'])line(c,m.toUpperCase()+' 權益',money(cloud[m].equity)+'　／　持倉 '+cloud[m].open);
+ }
+}
+function load(b,c){
+ if(b?.format!=='R77.1'||!['paper','replay'].includes(b.mode)||!Array.isArray(b.days)||!b.days.length||b.days.length>80||typeof b.config!=='string')throw Error();
+ for(const d of b.days){
+  if(!Array.isArray(d.screen)||!Number.isFinite(Date.parse(d.generated))||!/^\d{4}-\d\d-\d\d$/.test(d.day))throw Error();
+  for(const m of names){
+   const x=d.accounts[m];
+   if(![x.start,x.end,x.net,x.filled,x.submitted,x.drawdown].every(Number.isFinite)||!Array.isArray(x.orders)||Math.abs(x.end-x.start-x.net)>1e-6)throw Error();
+   for(const o of x.orders)if(typeof o.symbol!=='string'||![o.position,o.net,o.fee??0,o.submitted??0,o.funding??0].every(Number.isFinite))throw Error();
+  }
+ }
+ book=b;cloud=c;$('day').replaceChildren();
+ b.days.forEach((d,i)=>$('day').add(new Option(d.day,i)));$('day').value=b.days.length-1;
+ draw();$('view').hidden=false;$('empty').hidden=true;$('error').textContent='';
+}
+$('day').onchange=draw;
+$('file').onchange=async e=>{
+ const f=e.target.files[0];if(!f)return;
+ try{if(f.size>64000000)throw Error();load(JSON.parse(await f.text()))}
+ catch{$('view').hidden=true;$('empty').hidden=false;$('error').textContent='檔案無效或過大，請選擇 R77.1 JSON 帳簿。'}
+ e.target.value='';
+};
+const data=JSON.parse($('snapshot').textContent);if(data)load(data.book,data.cloud);
+</script>
+</body></html>
