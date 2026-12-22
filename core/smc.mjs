@@ -3,6 +3,7 @@
 // its account, the way aster-desk's bot/backtest.mjs simulate() does: 5m steps; at step T the strategy sees 15m and 1h bars
 // closed by T plus a forming bar built from the 5m bars closed by T; open positions are walked through each closed 5m candle
 // (open, adverse extreme, favourable extreme, close), filling at the exact level crossed. Entries fill at the 5m close + slippage.
+import { fillEvidence } from './desk.mjs';
 import { MIN } from './pmr.mjs';
 import { markCheck } from './reviewer.mjs';
 import { recordSmc } from './setups.mjs';
@@ -69,6 +70,8 @@ export async function makeCore(src, exInfo) {
       const out = {closed: SM.log.splice(0), scan: SM.lastScan, zones, opened};
       CLOCK_OVR = 0; return out; };
     H.positions = () => Object.keys(SM.pos);
+    // R74 (record only): open positions with their live exits arrays ({ t, px, q, why } per leg), read by smcCycle, never written.
+    H.open = () => Object.entries(SM.pos).map(([s, p]) => ({ s, t: p.t, entry: p.entry, qty0: p.qty0, exits: p.exits }));
     H.account = () => JSON.parse(JSON.stringify({on: SM.on, start: SM.start, cash: SM.cash, pos: SM.pos, cool: SM.cool, day: SM.day, paused: SM.paused, eqs: SM.eqs.slice(-600), created: SM.created}));
     H.equity = () => smEquity();
     H.rules = () => JSON.parse(JSON.stringify(smRules()));
@@ -143,7 +146,7 @@ export function runStep(h, D, T, { coins, fund, tick = true }) {
 // A closed SMC trade in the desk's trade shape (digest, review wall). R is aster-desk's: realized P&L / risk at entry.
 export function smcTrade(x) {
   return { id: `smc|${x.s}|${x.t0}`, account: 'smc', symbol: x.s, direction: x.side === 'L' ? 1 : -1, entry: x.entry, exit: x.exit, entryAt: x.t0, exitAt: x.t1,
-    qty: x.qty, pnl: x.pnl, fees: x.fees, funding: x.funding ?? 0, r: x.R, reason: x.exitWhy, why: x.why, stop: x.stop0, target: x.target, maxR: x.maxR,
+    qty: x.qty, paperExits: Array.isArray(x.legs) ? x.legs.map(e => [e.t, e.px, e.why, e.q]) : null, pnl: x.pnl, fees: x.fees, funding: x.funding ?? 0, r: x.R, reason: x.exitWhy, why: x.why, stop: x.stop0, target: x.target, maxR: x.maxR,
     plan: { signalAt: x.t0, grade: x.grd?.g ?? x.q?.grade ?? null, pattern: { type: `${x.tf ?? '15m'} ${x.type === 'cont' ? 'continuation' : 'reversal'}` },
       poi: { type: x.zoneKind ?? '?', lo: x.zone?.lo, hi: x.zone?.hi }, marks: x.marks ?? null, market: x.market ?? null, tf: x.tf, quality: x.q?.score ?? null } };
 }
@@ -158,7 +161,7 @@ export function withSmc(state, market, core, opts) {
 
 // Live: one desk cycle for the SMC account. Runs every 5m step since the last one (ticks at most the last 12, walks all),
 // on every watched stock minus Fred's skips (cfg.smcScope 'picks': the picks only) plus held symbols. Fred's hand-drawn marks veto entries the same way as for PMR.
-export function smcCycle(state, market, core, { now = market.t } = {}) {
+export function smcCycle(state, market, core, { now = market.t, evidence = true } = {}) {
   const smc = state.smc ?? (state.smc = { acct: null, lastStep: 0, trades: [], decisions: [], scan: null, on: true });
   const end = Math.floor(Math.floor(now / MIN) * MIN / M5) * M5;
   if (smc.lastStep >= end) return state;
@@ -171,8 +174,13 @@ export function smcCycle(state, market, core, { now = market.t } = {}) {
   const vol = market.smcSource === 'mark' ? market.tradeBars : null;
   for (const s of new Set([...coins, ...held])) if (src[s]?.length) D[s] = framesFrom1m(vol ? withTradeVolume(src[s], vol[s]) : src[s]);
   const { h } = core;
+  // R74 entry evidence rides on acct.pos (record only); the core gets its positions without it.
+  const openEv = {}, acct = smc.acct?.pos ? { ...smc.acct, pos: Object.fromEntries(Object.entries(smc.acct.pos).map(([s, { paperEvidence, ...p }]) => {
+    if (paperEvidence) openEv[`${s}|${p.t}`] = paperEvidence;
+    return [s, p];
+  })) } : smc.acct;
   // Collection mode (cfg.collect.smc): the raw settings, without the crypto Reviewer's rules.
-  h.prep(SMC_CFG, state.cfg.collect?.smc ? {} : SMC_ADJ, smc.acct);
+  h.prep(SMC_CFG, state.cfg.collect?.smc ? {} : SMC_ADJ, acct);
   const from = smc.lastStep ? smc.lastStep + M5 : end, tickFrom = Math.max(from, end - 11 * M5);
   const fund = Object.fromEntries(Object.entries(market.funding ?? {}).map(([s, f]) => [s, { r: f.rate, next: f.next }]));
   h.veto = c => {
@@ -182,11 +190,43 @@ export function smcCycle(state, market, core, { now = market.t } = {}) {
     c.marks = mk.summary;
     return mk.veto;
   };
-  let setupsError = null;
+  let setupsError = null, evidenceError = null;
+  // R74 fill evidence (Ruby's research bridge), record only: a recorder failure is stored and never stops a step or the writeback.
+  const fail = e => { evidenceError = String(e?.message ?? e).slice(0, 300); };
+  const mark = market.smcSource === 'mark' ? market.smcBars : market.pmrSource === 'mark' ? market.bars : null;
+  // The 5m candle the core priced an event from: the latest one closed by T (walk exits stamp T − 1, ticks T; older than T across a gap).
+  // Its volume is that closed (pre-entry) candle's: an entry fills at its close + slippage. All five traded 1m bars or null.
+  const at5 = (s, eventAt) => {
+    const C = D[s], T = Math.ceil(eventAt / M5) * M5, i = C ? nClosed(C.m5, M5, T) - 1 : -1, barEnd = i >= 0 ? C.m5[i][0] + M5 : T;
+    const { tradeVolume, tradeQuoteVolume, tradeTakerBuyQuote, ...e } = fillEvidence(market, s, barEnd, { span: 5, mark, now });
+    // tradeVolume = the same 5m sum, under the name the R74 bridge reads for both traders.
+    return { ...e, eventAt, tradeVolume, tradeVolume5m: tradeVolume, tradeQuoteVolume5m: tradeQuoteVolume, tradeTakerBuyQuote5m: tradeTakerBuyQuote };
+  };
+  const legs = new Map(), key = (s, t) => `${s}|${t}`;
+  const note = T => {
+    if (!evidence) return;
+    try {
+      const open = h.open?.() ?? [];
+      for (const p of open) legs.set(key(p.s, p.t), p.exits);
+      for (const p of open) if (p.t === T && !openEv[key(p.s, p.t)])
+        openEv[key(p.s, p.t)] = { ...at5(p.s, p.t), source: market.smcSource ?? null, fillPrice: p.entry, requested: p.qty0 };
+    } catch (e) { fail(e); }
+  };
+  note(null);
   for (let T = Math.max(from, end - 288 * M5); T <= end; T += M5) {
     smc.stepT = T;
     const r = runStep(h, D, T, { coins, fund, tick: T >= tickFrom });
-    for (const x of r.closed) smc.trades.unshift({ ...smcTrade(x), market: null });
+    note(T);
+    for (const x of r.closed) {
+      const k = key(x.s, x.t0);
+      let t = { ...smcTrade(x), market: null };
+      if (evidence) {
+        try { t = { ...smcTrade({ ...x, legs: legs.get(k) }), market: null, paperEvidence: openEv[k] ?? null, exitEvidence: { ...at5(x.s, x.t1), exitPrice: x.exit } }; }
+        catch (e) { fail(e); }
+      }
+      delete openEv[k];
+      smc.trades.unshift(t);
+    }
     // Setup log (record only): a recording bug must not stop the remaining steps or lastStep advancing.
     try { recordSmc(state, r, T, src); } catch (e) { setupsError = String(e?.message ?? e).slice(0, 300); }
     if (r.scan) {
@@ -198,9 +238,11 @@ export function smcCycle(state, market, core, { now = market.t } = {}) {
   delete smc.stepT;
   h.veto = null;
   smc.acct = h.account();
+  try { for (const [s, p] of Object.entries(smc.acct.pos ?? {})) { const e = openEv[key(s, p.t)]; if (e) p.paperEvidence = e; } } catch (e) { fail(e); }
   smc.equity = h.equity();
   smc.lastStep = end;
   if (setupsError) smc.setupsError = setupsError; else delete smc.setupsError;
+  if (evidenceError) smc.evidenceError = evidenceError; else delete smc.evidenceError;
   smc.trades = smc.trades.slice(0, 300);
   smc.decisions = smc.decisions.slice(0, 100);
   return state;

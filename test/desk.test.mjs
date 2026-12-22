@@ -526,3 +526,102 @@ test("markCheck's record-only copy of Fred's en / sl / tp ignores Past-mode mark
   assert.deepEqual([r.summary.en, r.summary.sl, r.summary.tp], [99, 98, 103]);
   assert.deepEqual([markCheck(plan(), marks.slice(3)).summary.en, markCheck(plan(), marks.slice(3)).veto], [null, null]);
 });
+
+// ---------- R74 fill evidence (record only, spec 2026-12-21 §1) ----------
+const NEW_FIELDS = ['paperEvidence', 'exitEvidence', 'paperExits'];
+const stripEvidence = s => JSON.parse(JSON.stringify(s, (k, v) => NEW_FIELDS.includes(k) ? undefined : v));
+// The stop-wins scenario: the order goes live at T0 + 2m, fills on the T0 + 3m bar and is stopped on the T0 + 4m bar.
+const evPath = [[99.9, 100.4, 100.2], [100.3, 100.4, 100.35], [99.9, 100.2, 100.1], [98.5, 105, 100]];
+const traded = series => series.map(b => ({ ...b, c: b.c + 0.01, v: 7, q: 700, tb: 300 }));
+const evMarket = (series, now, extra = {}) => market(series, now, { tradeBars: { NVDAUSDT: traded(series) }, pmrSource: 'mark',
+  book: { NVDAUSDT: { bid: 100.49, ask: 100.51, t: now - 1000 } }, funding: { NVDAUSDT: { rate: 0.0001, next: T0 + 8 * 60 * MIN, mark: 100.5 } }, ...extra });
+const evRun = (state, series, now, extra, opts = {}) => cycle(state, evMarket(series, now, extra), { now, makeScanner: fakeScanner(plan()), ...opts });
+
+test('R74: a fill and close in the same cycle record traded volume / price, mark, book, spread and the exit leg', () => {
+  const s1 = run(freshState(), bars(evPath).slice(0, 13), T0 + 2 * MIN + 1);
+  assert.equal(s1.orders.length, 1);
+  const now = T0 + 4 * MIN + 1, series = bars(evPath), s2 = evRun(s1, series, now);
+  const t = s2.trades[0];
+  assert.equal(t.reason, 'Stop');
+  const at = x => series.find(b => b.t === x);
+  const tb = x => ({ o: at(x).o, h: at(x).h, l: at(x).l, c: at(x).c + 0.01, v: 7, q: 700, tb: 300 }), mb = x => ({ o: at(x).o, h: at(x).h, l: at(x).l, c: at(x).c });
+  assert.equal(t.entryAt, T0 + 3 * MIN);
+  const e = t.paperEvidence;
+  assert.deepEqual({ ...e, spreadPct: undefined }, { cycleAt: now, source: 'mark', barEnd: t.entryAt, fillPrice: t.entry, requested: t.qty,
+    tradeVolume: 7, tradeQuoteVolume: 700, tradeTakerBuyQuote: 300, tradePrice: at(t.entryAt).c + 0.01, markPrice: at(t.entryAt).c,
+    tradeBar: tb(t.entryAt), markBar: mb(t.entryAt), book: { bid: 100.49, ask: 100.51, t: now - 1000 }, spreadPct: undefined, markAtCycle: 100.5 });
+  assert.ok(Math.abs(e.spreadPct - 0.02 / 100.5 * 100) < 1e-9, `spread ${e.spreadPct}`);
+  const x = t.exitEvidence;
+  assert.deepEqual({ ...x, spreadPct: undefined }, { cycleAt: now, barEnd: t.exitAt, exitPrice: t.exit, tradeVolume: 7, tradeQuoteVolume: 700, tradeTakerBuyQuote: 300,
+    tradePrice: at(t.exitAt).c + 0.01, markPrice: at(t.exitAt).c, tradeBar: tb(t.exitAt), markBar: mb(t.exitAt), book: { bid: 100.49, ask: 100.51, t: now - 1000 }, spreadPct: undefined, markAtCycle: 100.5 });
+  assert.deepEqual(t.paperExits, [[t.exitAt, t.exit, 'Stop', t.qty]]);
+});
+
+test('R74: missing traded bars, mark bars, book or cycle mark give null evidence fields, never 0', () => {
+  const s1 = run(freshState(), bars(evPath).slice(0, 13), T0 + 2 * MIN + 1);
+  const now = T0 + 4 * MIN + 1;
+  const s2 = cycle(s1, market(bars(evPath), now, { book: {}, funding: {} }), { now, makeScanner: fakeScanner(plan()) });
+  const e = s2.trades[0].paperEvidence, x = s2.trades[0].exitEvidence;
+  for (const k of ['source', 'tradeVolume', 'tradeQuoteVolume', 'tradeTakerBuyQuote', 'tradePrice', 'markPrice', 'tradeBar', 'markBar', 'book', 'spreadPct', 'markAtCycle']) assert.equal(e[k], null, k);
+  for (const k of ['tradeVolume', 'tradeQuoteVolume', 'tradeTakerBuyQuote', 'tradePrice', 'markPrice', 'tradeBar', 'markBar', 'book', 'spreadPct', 'markAtCycle']) assert.equal(x[k], null, k);
+  // traded bars loaded but not covering the fill minute; PMR on traded klines = no mark price
+  const s3 = evRun(s1, bars(evPath), now, { tradeBars: { NVDAUSDT: [] }, pmrSource: 'trade' });
+  assert.deepEqual([s3.trades[0].paperEvidence.tradeVolume, s3.trades[0].paperEvidence.markPrice, s3.trades[0].paperEvidence.source], [null, null, 'trade']);
+  // a traded bar with a null volume (NaN after a JSON round trip) gives null, never a sum that counts it as 0
+  const s4 = evRun(s1, bars(evPath), now, { tradeBars: { NVDAUSDT: traded(bars(evPath)).map(b => ({ ...b, v: null })) } });
+  assert.deepEqual([s4.trades[0].paperEvidence.tradeVolume, s4.trades[0].paperEvidence.tradeQuoteVolume], [null, 700]);
+});
+
+test('R74: a position or trade from the input state is never re-stamped; a later close adds only the exit evidence', () => {
+  const up = [[99.9, 100.4, 100.2], [100.3, 100.4, 100.35], [99.9, 100.2, 100.1], [100.1, 100.3, 100.2]];
+  const s1 = run(freshState(), bars(up).slice(0, 13), T0 + 2 * MIN + 1);
+  const s2 = evRun(s1, bars(up), T0 + 4 * MIN + 1);
+  assert.equal(s2.positions.length, 1);
+  const ev = s2.positions[0].paperEvidence;
+  assert.equal(ev.cycleAt, T0 + 4 * MIN + 1);
+  const s3 = evRun(s2, bars([...up, [100.1, 100.3, 100.2]]), T0 + 5 * MIN + 1);
+  assert.deepEqual(s3.positions[0].paperEvidence, ev);
+  // an input position without evidence (filled before this change) stays without it
+  const old = structuredClone(s2); delete old.positions[0].paperEvidence;
+  assert.equal(evRun(old, bars([...up, [100.1, 100.3, 100.2]]), T0 + 5 * MIN + 1).positions[0].paperEvidence, undefined);
+  // it closes later: the trade keeps the fill cycle's evidence and gets exit evidence once
+  const s4 = evRun(s2, bars([...up, [98.5, 100.3, 99]]), T0 + 5 * MIN + 1);
+  assert.equal(s4.trades[0].reason, 'Stop');
+  assert.deepEqual(s4.trades[0].paperEvidence, ev);
+  assert.equal(s4.trades[0].exitEvidence.cycleAt, T0 + 5 * MIN + 1);
+  const s5 = evRun(s4, bars([...up, [98.5, 100.3, 99], [99, 99.2, 99.1]]), T0 + 6 * MIN + 1);
+  assert.deepEqual(s5.trades[0].exitEvidence, s4.trades[0].exitEvidence);
+  // an old trade without evidence is not stamped by a later cycle
+  const plain = structuredClone(s4); for (const k of NEW_FIELDS) delete plain.trades[0][k];
+  const s6 = evRun(plain, bars([...up, [98.5, 100.3, 99], [99, 99.2, 99.1]]), T0 + 6 * MIN + 1);
+  for (const k of NEW_FIELDS) assert.equal(s6.trades[0][k], undefined, k);
+});
+
+test('R74: the evidence pass is record only: same decisions, orders, positions, trades, events and account with it skipped', () => {
+  const up = [[99.9, 100.4, 100.2], [100.3, 100.4, 100.35], [99.9, 100.2, 100.1], [100.1, 100.3, 100.2]];
+  const s0 = freshState(), now1 = T0 + 2 * MIN + 1;
+  const cases = [[s0, bars(evPath), now1], [run(freshState(), bars(evPath).slice(0, 13), now1), bars(evPath), T0 + 4 * MIN + 1],
+    [run(freshState(), bars(up).slice(0, 13), now1), bars(up), T0 + 4 * MIN + 1]];
+  for (const [input, series, now] of cases) {
+    const copy = structuredClone(input);
+    const on = evRun(input, series, now), off = evRun(input, series, now, {}, { evidence: false });
+    assert.deepEqual(input, copy, 'input untouched');
+    assert.ok(![...off.positions, ...off.trades].some(p => NEW_FIELDS.some(k => k in p)), 'skipped pass adds nothing');
+    assert.ok([...on.positions, ...on.trades].some(p => p.paperEvidence), 'each case has a fill to stamp');
+    assert.deepEqual(stripEvidence(on), JSON.parse(JSON.stringify(off)));
+    for (const k of ['decisions', 'orders', 'acct']) assert.deepEqual(on[k], off[k], k);
+  }
+});
+
+test('R74: a throwing evidence recorder is caught: same decisions, trades, account and save, error stored', () => {
+  const s1 = run(freshState(), bars(evPath).slice(0, 13), T0 + 2 * MIN + 1), now = T0 + 4 * MIN + 1;
+  const boom = { NVDAUSDT: { rate: 0.0001, next: T0 + 8 * 60 * MIN, get mark() { throw new Error('recorder boom'); } } };
+  const bad = evRun(s1, bars(evPath), now, { funding: boom }), good = evRun(s1, bars(evPath), now);
+  assert.equal(bad.evidenceError, 'recorder boom');
+  assert.equal(good.evidenceError, undefined);
+  const { evidenceError, ...rest } = stripEvidence(bad);
+  assert.deepEqual(rest, stripEvidence(good));
+  for (const k of ['decisions', 'orders', 'positions', 'acct', 'lastCycle']) assert.deepEqual(stripEvidence(bad[k]), stripEvidence(good[k]), k);
+  assert.equal(bad.trades.length, 1);
+  assert.doesNotThrow(() => persistable(bad));
+});
